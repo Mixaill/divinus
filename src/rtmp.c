@@ -9,7 +9,12 @@ typedef struct RtmpPacket {
     struct RtmpPacket *next;
 } RtmpPacket;
 
+/* Accept large 4K IDRs while retaining a bounded queue. */
+#ifdef DIVINUS_HISI_V5
+static const size_t MAX_QUEUE_BYTES = 8 * 1024 * 1024;
+#else
 static const size_t MAX_QUEUE_BYTES = 512 * 1024;
+#endif
 
 static int socket_fd = -1;
 static bool stopping;
@@ -448,14 +453,23 @@ int rtmp_ingest_video(hal_vidpack *packet, int is_h265) {
         hal_vidnalu *nalu = &packet->nalu[i];
         if (nalu->length == 0) continue;
 
-        if (nalu->offset + nalu->length > packet->length) {
+        if (packet->offset > packet->length || nalu->offset > packet->length - packet->offset ||
+            nalu->length > packet->length - packet->offset - nalu->offset) {
             HAL_WARNING("rtmp", "NAL offset is out of bounds (off=%u len=%u total=%u)\n",
                 nalu->offset, nalu->length, packet->length);
             continue;
         }
 
-        uint8_t *nal_start = packet->data + nalu->offset;
+        uint8_t *nal_start = packet->data + packet->offset + nalu->offset;
         uint32_t nal_len = nalu->length;
+        /* FLV carries a length-prefixed NAL without the Annex B prefix. */
+        if (nal_len >= 3 && !nal_start[0] && !nal_start[1]) {
+            unsigned sc = nal_start[2] == 1 ? 3 :
+                (nal_len >= 4 && !nal_start[2] && nal_start[3] == 1 ? 4 : 0);
+            nal_start += sc;
+            nal_len -= sc;
+        }
+        if (nal_len < (is_h265 ? 2U : 1U)) continue;
         int type = nalu->type;
 
         bool is_slice = false;
@@ -465,10 +479,8 @@ int rtmp_ingest_video(hal_vidpack *packet, int is_h265) {
             if (type == NalUnitType_VPS_HEVC) flv_set_vps((char *)nal_start, nal_len);
             if (type == NalUnitType_SPS_HEVC) flv_set_sps((char *)nal_start, nal_len);
             if (type == NalUnitType_PPS_HEVC) flv_set_pps((char *)nal_start, nal_len);
-            if (type == NalUnitType_CodedSliceIdr || type == NalUnitType_CodedSliceNonIdr) {
-                is_slice = true;
-                is_idr = (type == NalUnitType_CodedSliceIdr);
-            }
+            is_idr = type == 19 || type == 20;
+            is_slice = is_idr || type == 0 || type == 1;
         } else {
             if (type == NalUnitType_SPS) flv_set_sps((char *)nal_start, nal_len);
             if (type == NalUnitType_PPS) flv_set_pps((char *)nal_start, nal_len);
@@ -497,7 +509,7 @@ int rtmp_ingest_video(hal_vidpack *packet, int is_h265) {
                 if (!is_idr) continue;
 
                 struct BitBuf header;
-                if (flv_get_header(&header) == BUF_OK && header.offset > 11) {
+                if (flv_get_header(&header) == BUF_OK && header.offset > 15) {
                     queue_push(RTMP_MSG_VIDEO, 1, 0, header.buf + 11, header.offset - 15, true);
                     seq_header_sent = true;
                     HAL_INFO("rtmp", "Sent video sequence header (size=%d)\n", header.offset - 15);

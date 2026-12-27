@@ -542,8 +542,12 @@ enum ConfigError app_config_parse(void) {
             goto RET_ERR;
         }
 #ifdef DIVINUS_HISI_V5
+        bool publisher = false;
         for (unsigned i = 0; i < count; ++i) {
-            if (strncmp(app_config.stream_dests[i], "udp://", 6)) {
+            if (!strncmp(app_config.stream_dests[i], "udp://", 6)) continue;
+            if (!publisher && !strncmp(app_config.stream_dests[i], "rtmp://", 7)) {
+                publisher = true;
+            } else {
                 err = CONFIG_PARAM_INVALID_FORMAT;
                 goto RET_ERR;
             }

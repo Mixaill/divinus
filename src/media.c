@@ -258,7 +258,7 @@ int media_start(void) {
             flv_set_config(app_config.mp4_width, app_config.mp4_height, app_config.mp4_fps,
                 app_config.audio_enable ? HAL_AUDCODEC_MP3 : HAL_AUDCODEC_UNSPEC,
                 app_config.audio_bitrate, 1, app_config.audio_srate);
-            rtmp_init(url);
+            if (rtmp_init(url)) return EXIT_FAILURE;
         } else if (STARTS_WITH(url, "udp://")) {
             if (!udpOn) {
                 if (udp_stream_init(app_config.stream_udp_srcport))

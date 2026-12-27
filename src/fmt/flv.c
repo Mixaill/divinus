@@ -440,6 +440,8 @@ static enum BufError create_header() {
 
 void flv_set_config(short width, short height, char framerate, char acodec,
     unsigned short bitrate, char channels, unsigned int srate) {
+    buf_vps_len = buf_sps_len = buf_pps_len = 0;
+    buf_header.offset = buf_tags.offset = buf_aud.offset = 0;
     vid_width = width;
     vid_height = height;
     vid_framerate = framerate;

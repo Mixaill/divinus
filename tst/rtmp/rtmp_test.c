@@ -1,5 +1,21 @@
 #include "rtmp.h"
 #include <assert.h>
+#include "receiver.h"
+
+static void *sink(void *arg)
+{
+    receive_video(*(int *)arg);
+    return NULL;
+}
+
+static void send_nal(unsigned type)
+{
+    unsigned char data[412] = {7, 0, 0, 0, 1, type << 1, 1, 2, 3};
+    unsigned len = type < 32 ? 411 : 8;
+    hal_vidpack pack = {.data=data, .offset=1, .length=len+1, .naluCnt=1,
+                        .nalu={{.length=len, .offset=0, .type=type}}};
+    assert(!rtmp_ingest_video(&pack, 1));
+}
 
 volatile char keepRunning = 1;
 
@@ -38,5 +54,17 @@ int main(void)
         rtmp_close();
         pthread_join(thread, NULL);
     }
+    pthread_t thread;
+    assert(!pthread_create(&thread, NULL, sink, &listener));
+    flv_set_config(3840, 2160, 30, HAL_AUDCODEC_UNSPEC, 0, 0, 0);
+    assert(!rtmp_init(url));
+    send_nal(32);
+    send_nal(33);
+    send_nal(34);
+    send_nal(20);
+    send_nal(1);
+    send_nal(0);
+    pthread_join(thread, NULL);
+    rtmp_close();
     close(listener);
 }

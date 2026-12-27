@@ -530,7 +530,7 @@ static int deliver_frame(const ot_venc_stream *stream)
         packs[i].length = p->len - p->offset;
         packs[i].timestamp = p->pts;
         /* Multiple NALs per pack must take the RTP Annex B splitter. */
-        if (app_config.web_port || app_config.record_enable) {
+        if (app_config.web_port || app_config.record_enable || app_config.stream_enable) {
             index_hevc(&packs[i]);
         } else if (p->data_num == 1) {
             packs[i].naluCnt = 1;
