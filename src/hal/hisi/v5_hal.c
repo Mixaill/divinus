@@ -121,7 +121,8 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
-        cfg->audio_enable ||
+        (cfg->audio_enable && cfg->audio_srate != 8000 && cfg->audio_srate != 16000 &&
+            cfg->audio_srate != 24000 && cfg->audio_srate != 32000 && cfg->audio_srate != 48000) ||
         (cfg->mjpeg_enable && (cfg->mjpeg_width > WIDTH || cfg->mjpeg_height > HEIGHT ||
             ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || cfg->mjpeg_fps > cfg->mp4_fps ||
             cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||

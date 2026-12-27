@@ -481,7 +481,11 @@ static void audio_cleanup(void) {
     pcmPos = audDrops = 0;
 
     switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+        case HAL_PLATFORM_V5:
+            v5_audio_deinit();
+            break;
+#elif defined(__ARM_PCS_VFP)
         case HAL_PLATFORM_I6:  i6_audio_deinit(); break;
         case HAL_PLATFORM_I6C: i6c_audio_deinit(); break;
         case HAL_PLATFORM_M6:  m6_audio_deinit(); break;
@@ -525,7 +529,12 @@ int media_audio_enable(void) {
         HAL_ERROR("media", "Audio queue initialization failed!\n");
 
     switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+        case HAL_PLATFORM_V5:
+            aud_thread = v5_audio_thread;
+            ret = v5_audio_init(app_config.audio_srate, app_config.audio_gain, save_audio_stream);
+            break;
+#elif defined(__ARM_PCS_VFP)
         case HAL_PLATFORM_I6:  ret = i6_audio_init(app_config.audio_srate, app_config.audio_gain); break;
         case HAL_PLATFORM_I6C: ret = i6c_audio_init(app_config.audio_srate, app_config.audio_gain); break;
         case HAL_PLATFORM_M6:  ret = m6_audio_init(app_config.audio_srate, app_config.audio_gain); break;
@@ -782,8 +791,15 @@ int sdk_start(void) {
          * stream and must be configured before the VENC thread starts. */
         if (app_config.web_port || app_config.record_enable)
             mp4_set_config(app_config.mp4_width, app_config.mp4_height,
-                app_config.mp4_fps, HAL_AUDCODEC_UNSPEC, 0, 0, 0);
-        return v5_start(&app_config, save_video_stream);
+                app_config.mp4_fps,
+                app_config.audio_enable ? HAL_AUDCODEC_MP3 : HAL_AUDCODEC_UNSPEC,
+                app_config.audio_bitrate, 1, app_config.audio_srate);
+        if (v5_start(&app_config, save_video_stream)) return EXIT_FAILURE;
+        if (app_config.audio_enable && media_audio_enable()) {
+            v5_stop();
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
     }
 #endif
     int ret;
@@ -1030,8 +1046,10 @@ int sdk_start(void) {
 
 int sdk_stop(void) {
 #ifdef DIVINUS_HISI_V5
-    if (plat == HAL_PLATFORM_V5)
+    if (plat == HAL_PLATFORM_V5) {
+        media_audio_disable();
         return v5_stop();
+    }
 #endif
     pthread_join(vidPid, NULL);
 

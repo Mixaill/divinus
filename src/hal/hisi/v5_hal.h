@@ -12,3 +12,6 @@ int v5_video_snapshot_grab(unsigned width, unsigned height, unsigned quality,
 int v5_stop(void);
 int v5_raw_open(const char *path);
 void v5_raw_capture(void);
+int v5_audio_init(unsigned rate, int gain, int (*deliver)(hal_audframe *));
+void v5_audio_deinit(void);
+void *v5_audio_thread(void *unused);
