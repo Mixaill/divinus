@@ -330,14 +330,15 @@ enum ConfigError app_config_parse(void) {
              plat == HAL_PLATFORM_V5))
             goto RET_ERR;
     }
-    int port, count;
+    int port;
+    unsigned count;
     err = parse_int(&ini, "system", "web_port", 0, USHRT_MAX, &port);
     if (err != CONFIG_OK)
         goto RET_ERR;
     app_config.web_port = (unsigned short)port;
-    parse_list(&ini, "system", "web_whitelist",
-        sizeof(app_config.web_whitelist) / sizeof(*app_config.web_whitelist),
+    err = parse_list(&ini, "system", "web_whitelist", CONFIG_LIST_CAPACITY,
         &count, app_config.web_whitelist);
+    if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) goto RET_ERR;
     *app_config.web_whitelist[count] = '\0';
     parse_bool(&ini, "system", "web_enable_auth", &app_config.web_enable_auth);
     parse_param_value(
@@ -530,12 +531,16 @@ enum ConfigError app_config_parse(void) {
 
     parse_bool(&ini, "stream", "enable", &app_config.stream_enable);
     if (app_config.stream_enable) {
-        int count, val;
+        unsigned count;
+        int val;
         err = parse_int(&ini, "stream", "udp_srcport", 0, USHRT_MAX, &val);
         if (err == CONFIG_OK) app_config.stream_udp_srcport = (unsigned short)val;
-        parse_list(&ini, "stream", "dest",
-            sizeof(app_config.stream_dests) / sizeof(*app_config.stream_dests),
+        err = parse_list(&ini, "stream", "dest", CONFIG_LIST_CAPACITY,
             &count, app_config.stream_dests);
+        if (err != CONFIG_OK || !count) {
+            err = CONFIG_PARAM_INVALID_FORMAT;
+            goto RET_ERR;
+        }
         *app_config.stream_dests[count] = '\0';
     }
 

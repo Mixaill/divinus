@@ -11,11 +11,13 @@
 #include "hal/support.h"
 #include "region.h"
 
+/* The server and stream writers iterate to an empty final entry. */
+#define CONFIG_LIST_CAPACITY 4
 struct AppConfig {
     // [system]
     char sensor_config[128];
     unsigned short web_port;
-    char web_whitelist[4][256];
+    char web_whitelist[CONFIG_LIST_CAPACITY + 1][256];
     bool web_enable_auth;
     char web_auth_user[32];
     char web_auth_pass[32];
@@ -74,7 +76,7 @@ struct AppConfig {
     // [stream]
     bool stream_enable;
     unsigned short stream_udp_srcport;
-    char stream_dests[4][256];
+    char stream_dests[CONFIG_LIST_CAPACITY + 1][256];
 
     // [audio]
     bool audio_enable;
