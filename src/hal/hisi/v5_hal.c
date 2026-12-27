@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include "v5_raw.h"
+#include "v5_rate.h"
 #include "v5_settings.h"
 #include "v5_snapshot.h"
 #include "v5_mjpeg.h"
@@ -117,7 +118,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         {"vi_chn", "ImgRect_X", "0"},
         {"vi_chn", "ImgRect_Y", "20"},
     };
-    if (!cfg->mp4_enable || cfg->mp4_mode != HAL_VIDMODE_VBR || cfg->mp4_profile > 2 ||
+    if (!cfg->mp4_enable || cfg->mp4_mode >= HAL_VIDMODE_END || cfg->mp4_profile > 2 ||
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
@@ -136,7 +137,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         (!cfg->rtsp_enable && !cfg->web_port && !cfg->stream_enable &&
             !(cfg->record_enable && cfg->record_continuous)) ||
         (cfg->antiflicker && cfg->antiflicker != 50 && cfg->antiflicker != 60))
-        HAL_ERROR("v5", "Expected one 3840x2160 H.264 or H.265 VBR stream at 25 or 30 fps\n");
+        HAL_ERROR("v5", "Expected one 3840x2160 H.264 or H.265 stream at 25 or 30 fps\n");
 
     FILE *file = fopen(cfg->sensor_config, "r");
     struct IniConfig ini = {0};
@@ -401,19 +402,11 @@ static int encoder_init(const struct AppConfig *cfg)
             .max_pic_height = HEIGHT, .buf_size = WIDTH * HEIGHT,
             .profile = hevc ? 0 : cfg->mp4_profile,
             .pic_width = WIDTH, .pic_height = HEIGHT, .is_by_frame = TD_TRUE },
-        .rc_attr = { .rc_mode = hevc ? OT_VENC_RC_MODE_H265_VBR : OT_VENC_RC_MODE_H264_VBR },
+        .rc_attr = v5_rate_config(cfg),
         .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
     };
-    ot_venc_h264_vbr rate = { .gop = cfg->mp4_gop, .stats_time = 2,
-        .src_frame_rate = cfg->mp4_fps, .dst_frame_rate = cfg->mp4_fps,
-        .max_bit_rate = cfg->mp4_bitrate };
-    if (hevc) {
-        attr.venc_attr.h265_attr.frame_buf_ratio = 100;
-        attr.rc_attr.h265_vbr = rate;
-    } else {
-        attr.venc_attr.h264_attr.frame_buf_ratio = 100;
-        attr.rc_attr.h264_vbr = rate;
-    }
+    if (hevc) attr.venc_attr.h265_attr.frame_buf_ratio = 100;
+    else attr.venc_attr.h264_attr.frame_buf_ratio = 100;
     ot_venc_start_param start = { .recv_pic_num = -1 };
     TRY(ss_mpi_venc_create_chn(0, &attr));
     state.encoder = true;
@@ -444,15 +437,7 @@ static int encoder_init(const struct AppConfig *cfg)
     return 0;
 }
 
-/* OT defines both VBR layouts with the same type. */
-static ot_venc_h264_vbr *vbr(ot_venc_rc_attr *rc)
-{
-    if (rc->rc_mode == OT_VENC_RC_MODE_H265_VBR) return &rc->h265_vbr;
-    if (rc->rc_mode == OT_VENC_RC_MODE_H264_VBR) return &rc->h264_vbr;
-    return NULL;
-}
-
-/* Change only fields supported on the running VBR channel. Keep
+/* Change only fields supported on the running channel. Keep
  * the VI, ISP, VPSS and encoder bindings in place for existing clients. */
 enum v5_result v5_update_video(const struct v5_settings *next)
 {
@@ -462,16 +447,17 @@ enum v5_result v5_update_video(const struct v5_settings *next)
     pthread_mutex_lock(&encoder_lock);
     if (!state.ready || !keepRunning ||
         ss_mpi_venc_get_chn_attr(0, &enc) || ss_mpi_vpss_get_chn_attr(0, 0, &out) ||
-        !vbr(&enc.rc_attr))
+        enc.rc_attr.rc_mode != v5_rate_config(&app_config).rc_mode)
         goto done;
 
     ot_venc_chn_attr prev_enc = enc;
     ot_vpss_chn_attr prev_out = out;
-    bool video = vbr(&enc.rc_attr)->gop != next->gop ||
-                 vbr(&enc.rc_attr)->max_bit_rate != next->bitrate;
+    struct v5_rate rate = v5_rate_fields(&enc.rc_attr);
+    if (!rate.gop) goto done;
+    bool video = !v5_rate_matches(&enc.rc_attr, next->gop, next->bitrate);
     bool image = out.mirror_en != next->mirror || out.flip_en != next->flip;
-    vbr(&enc.rc_attr)->gop = next->gop;
-    vbr(&enc.rc_attr)->max_bit_rate = next->bitrate;
+    *rate.gop = next->gop;
+    if (rate.kbps) *rate.kbps = next->bitrate;
     out.mirror_en = next->mirror;
     out.flip_en = next->flip;
 
@@ -480,8 +466,7 @@ enum v5_result v5_update_video(const struct v5_settings *next)
     if (ss_mpi_venc_get_chn_attr(0, &check_enc) ||
         ss_mpi_vpss_get_chn_attr(0, 0, &check_out) ||
         check_enc.rc_attr.rc_mode != enc.rc_attr.rc_mode ||
-        vbr(&check_enc.rc_attr)->gop != next->gop ||
-        vbr(&check_enc.rc_attr)->max_bit_rate != next->bitrate ||
+        !v5_rate_matches(&check_enc.rc_attr, next->gop, next->bitrate) ||
         check_out.mirror_en != next->mirror || check_out.flip_en != next->flip ||
         (image && state.preview && v5_mjpeg_orientation(next->mirror, next->flip)) ||
         (image && state.hls && v5_hls_orientation(next->mirror, next->flip))) {
@@ -638,9 +623,9 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         state.hls = true;
     }
     strcpy(sensor, "imx585");
-    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u %s VBR %u kbps GOP %u sensor=%s lane=%u\n",
+    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u %s %s %u kbps GOP %u sensor=%s lane=%u\n",
         state.profile->bits, cfg->mp4_fps, cfg->mp4_codecH265 ? "H265" : "H264",
-        cfg->mp4_bitrate, cfg->mp4_gop,
+        v5_rate_name[cfg->mp4_mode], cfg->mp4_bitrate, cfg->mp4_gop,
         state.profile->object, state.profile->rate);
     pthread_mutex_lock(&encoder_lock);
     state.ready = true;

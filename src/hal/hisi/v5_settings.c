@@ -166,6 +166,7 @@ enum v5_result v5_settings_write(char *form)
     };
     if (!v5_parse_form(form, fields, 4, &save) ||
         !v5_number(fields[0].value, 32, 100000, &next.bitrate) ||
+        (app_config.mp4_mode == HAL_VIDMODE_QP && next.bitrate != prev.bitrate) ||
         !v5_number(fields[1].value, 1, 65536, &next.gop)) return V5_INVALID;
     for (unsigned i = 2; i < 4; ++i)
         if (strcmp(fields[i].value, "true") && strcmp(fields[i].value, "false")) return V5_INVALID;
