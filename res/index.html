@@ -105,7 +105,8 @@
 		.video-settings .panel:not(#live) .cont > .actions button,
 		.video-settings a[href^="javascript:"] { display: none; }
 		.video-settings #video-form { display: block; }
-		.video-settings #osd .cont > .actions { display: none; }
+		.video-settings #osd .cont > .actions, .video-settings #network .cont > .row,
+		.video-settings #network .cont > .actions { display: none; }
 		.video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
 		#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
 		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
@@ -113,7 +114,7 @@
 		.video-grid label { display: grid; grid-template-columns: 1fr 40%; gap: 1em; align-items: center; }
 		.video-grid input, .video-grid select { margin: 0; width: 100%; min-width: 0; padding: .6em; }
 		#exposure-storage, #video-storage, #night-storage, #overlay-storage { color: #475569; margin: 1em 0; }
-		#exposure-message, #video-message, #night-message, #overlay-message, #profile-message, #restart-message { margin: 0 auto 0 0; }
+		#exposure-message, #video-message, #night-message, #overlay-message, #profile-message, #services-message, #restart-message { margin: 0 auto 0 0; }
 		#exposure-message.error, #video-message.error, #night-message.error, #overlay-message.error { color: #b91c1c; }
 		#exposure-form button:disabled, #video-form button:disabled, #night-form button:disabled, #overlay-form button:disabled { opacity: .6; cursor: default; }
 
@@ -524,6 +525,7 @@
 						setupVideoSettings(status.osd_slots);
 						setupRecording();
 						setupProfile();
+						setupServices();
 						if (status.osd_slots) setupOverlay(status.osd_slots);
 						if (status.night_settings) setupNightSettings();
 					}
@@ -578,7 +580,7 @@
 			fields.bitrate.max = 100000;
 			fields.gop.min = 1;
 			fields.gop.max = 65536;
-			document.querySelectorAll(osdSlots ? '#network, #system' : '#network, #osd, #system').forEach(function(panel) {
+			document.querySelectorAll(osdSlots ? '#system' : '#osd, #system').forEach(function(panel) {
 				panel.querySelectorAll('.row input, .row select, .row button, .cont > .actions button').forEach(function(el) { el.disabled = true; });
 				var note = document.createElement('p');
 				note.textContent = 'The settings below are read only. Stream settings are available under Media.';
@@ -591,6 +593,36 @@
 			var frequency = document.getElementById('isp_antiflicker');
 			exposure.querySelector('label').appendChild(frequency);
 			setupForm('exposure', 'isp', {antiflicker: frequency});
+		}
+
+		function setupServices() {
+			var form = document.getElementById('services-form');
+			var fields = {}, logins = ['rtsp', 'onvif'];
+			form.querySelectorAll('[name]').forEach(function(input) { fields[input.name] = input; });
+			function update() {
+				logins.forEach(function(service) {
+					var user = fields[service + '_user'], pass = fields[service + '_pass'];
+					var required = fields[service].value == 'true' && !user.dataset.configured;
+					user.required = required || !!pass.value;
+					pass.required = required || !!user.value;
+				});
+				fields.onvif.setCustomValidity(fields.onvif.value == 'true' && fields.rtsp.value != 'true' ?
+					'ONVIF requires RTSP and Snapshot.' : '');
+			}
+			form.addEventListener('input', update);
+			setupForm('services', 'services', fields, function(data) {
+				if (!data.port) return;
+				form.hidden = false;
+				logins.forEach(function(service) {
+					var user = fields[service + '_user'], known = data[service + '_login'];
+					user.dataset.configured = known ? '1' : '';
+					user.placeholder = known ? 'Keep current' : 'Set username';
+					data[service + '_user'] = data[service + '_pass'] = '';
+				});
+				fields.rtsp.value = data.rtsp;
+				fields.onvif.value = data.onvif;
+				update();
+			});
 		}
 
 		function setupProfile() {
@@ -780,7 +812,9 @@
 				if (busy || (action && (!ready || !form.reportValidity()))) return;
 				var payload = 'action=' + action;
 				Object.keys(fields).forEach(function(key) {
-					payload += '&' + key + '=' + encodeURIComponent(fields[key].value);
+					var value = fields[key].value;
+					if (id == 'services' && !value) value = '-';
+					payload += '&' + key + '=' + encodeURIComponent(value);
 				});
 				busy = true;
 				form.querySelectorAll('fieldset,button').forEach(function(el) { el.disabled = true; });
@@ -1355,6 +1389,36 @@
 	<section class="panel" id="network">
 		<div class="c cont">
 			<h2 class="unl">Network</h2>
+			<form id="services-form" hidden autocomplete="off">
+				<p>Save for the next start. Use <a href="#system">System</a> to restart Divinus.</p>
+				<p>Authentication stays on. Leave both login fields blank to keep an existing account.
+					Use letters, digits, dot, underscore or hyphen. New passwords need at least 12 characters.
+					HTTP sends credentials in clear text. Use a trusted network.</p>
+				<div class="video-grid">
+					<fieldset disabled>
+						<legend>RTSP</legend>
+						<label>Enabled<select name="rtsp"><option value="true">Yes</option><option value="false">No</option></select></label>
+						<label>Port<input type="number" name="port" min="1" max="65535" required></label>
+						<label>Audio codec<select name="audio_codec"><option value="mp3">MP3</option><option value="pcma">PCMA</option><option value="pcmu">PCMU</option></select></label>
+						<label>New username<input name="rtsp_user" maxlength="31" pattern="[a-zA-Z0-9._\-]+"></label>
+						<label>New password<input type="password" name="rtsp_pass" autocomplete="new-password" minlength="12" maxlength="32" pattern="[a-zA-Z0-9._\-]+"></label>
+					</fieldset>
+					<fieldset disabled>
+						<legend>Discovery</legend>
+						<label>mDNS<select name="mdns"><option value="true">Yes</option><option value="false">No</option></select></label>
+						<label>ONVIF<select name="onvif"><option value="true">Yes</option><option value="false">No</option></select></label>
+						<label>New username<input name="onvif_user" maxlength="31" pattern="[a-zA-Z0-9._\-]+"></label>
+						<label>New password<input type="password" name="onvif_pass" autocomplete="new-password" minlength="12" maxlength="31" pattern="[a-zA-Z0-9._\-]+"></label>
+						<p>ONVIF requires RTSP and Snapshot.</p>
+					</fieldset>
+				</div>
+				<p id="services-storage"></p>
+				<div class="actions">
+					<span id="services-message" role="status"></span>
+					<button type="submit" class="btn primary" disabled>Save</button>
+					<a href="#status" class="btn">Close</a>
+				</div>
+			</form>
 			<div class="row">
 				<div class="6 col box">
 					<fieldset>
