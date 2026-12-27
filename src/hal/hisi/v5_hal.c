@@ -133,7 +133,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
             cfg->ir_led_pin != 999 || cfg->ir_sensor_pin != 999 || cfg->adc_device[0])) ||
         (cfg->record_enable && cfg->record_path[0] != '/') || cfg->stream_enable ||
         (!cfg->rtsp_enable && !cfg->web_port && !(cfg->record_enable && cfg->record_continuous)) ||
-        cfg->antiflicker)
+        (cfg->antiflicker && cfg->antiflicker != 50 && cfg->antiflicker != 60))
         HAL_ERROR("v5", "Expected one 3840x2160 H.265 VBR stream at 25 or 30 fps\n");
 
     FILE *file = fopen(cfg->sensor_config, "r");
@@ -299,6 +299,36 @@ static void *isp_run(void *arg)
     return NULL;
 }
 
+static void set_frequency(ot_isp_exposure_attr *exp, int hz)
+{
+    ot_isp_antiflicker *filter = &exp->auto_attr.antiflicker;
+    filter->enable = hz > 0;
+    if (hz > 0) {
+        filter->frequency = hz;
+        filter->mode = OT_ISP_ANTIFLICKER_AUTO_MODE;
+    }
+}
+
+enum v5_result v5_update_flicker(int hz)
+{
+    enum v5_result rc = V5_DRIVER_ERROR;
+    ot_isp_exposure_attr prev, check;
+    pthread_mutex_lock(&encoder_lock);
+    if (!state.ready || !keepRunning || ss_mpi_isp_get_exposure_attr(0, &prev))
+        goto done;
+    ot_isp_exposure_attr next = prev;
+    set_frequency(&next, hz);
+    if (ss_mpi_isp_set_exposure_attr(0, &next)) goto done;
+    ot_isp_antiflicker *f = &check.auto_attr.antiflicker;
+    if (!ss_mpi_isp_get_exposure_attr(0, &check) && f->enable == (hz > 0) &&
+        (!hz || (f->frequency == hz && f->mode == OT_ISP_ANTIFLICKER_AUTO_MODE))) {
+        rc = V5_OK;
+    } else if (ss_mpi_isp_set_exposure_attr(0, &prev)) rc = V5_ROLLBACK_ERROR;
+done:
+    pthread_mutex_unlock(&encoder_lock);
+    return rc;
+}
+
 static int launch(pthread_t *tid, size_t stack, void *(*run)(void *))
 {
     pthread_attr_t attr;
@@ -332,6 +362,7 @@ static int isp_init(const struct AppConfig *cfg)
     ot_isp_exposure_attr exp;
     TRY(ss_mpi_isp_get_exposure_attr(0, &exp));
     exp.auto_attr.ae_mode = OT_ISP_AE_MODE_FIX_FRAME_RATE;
+    set_frequency(&exp, cfg->antiflicker);
     TRY(ss_mpi_isp_set_exposure_attr(0, &exp));
     TRY(launch(&state.isp_tid, cfg->isp_thread_stack_size, isp_run));
     state.imaging = true;

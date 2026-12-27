@@ -85,11 +85,11 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
                 seen |= 1u << i;
             }
         }
-        /* OSD entries are optional. Insert absent keys in the existing
-         * section and keep other slots and any following section intact. */
-        if (boundary && !strcmp(section, "osd")) {
+        /* OSD entries and the anti-flicker frequency are optional. */
+        if (boundary && (!strcmp(section, "osd") || !strcmp(section, "isp"))) {
             for (unsigned i = 0; i < count; ++i) {
                 if (strcmp(fields[i].section, section) || (seen & (1u << i))) continue;
+                if (!strcmp(section, "isp") && strcmp(fields[i].key, "antiflicker")) continue;
                 if (fprintf(out, "%s%*s%s: %s\n", newline ? "" : "\n", (int)indent, "",
                             fields[i].key, fields[i].value) < 0) goto done;
                 newline = true;
@@ -188,6 +188,42 @@ enum v5_result v5_settings_write(char *form)
     app_config.mp4_gop = next.gop;
     app_config.mirror = next.mirror;
     app_config.flip = next.flip;
+    return V5_OK;
+}
+
+static int saved_hz = -1;
+
+int v5_isp_status(char *out, size_t size)
+{
+    return snprintf(out, size,
+        "\"mirror\":%s,\"flip\":%s,\"antiflicker\":%d,\"saved\":%s",
+        app_config.mirror ? "true" : "false", app_config.flip ? "true" : "false",
+        app_config.antiflicker, saved_hz < 0 || saved_hz == app_config.antiflicker ?
+        "true" : "false");
+}
+
+enum v5_result v5_isp_write(char *form)
+{
+    struct v5_field field = {"isp", "antiflicker", NULL};
+    bool save = false;
+    char tmp[PATH_MAX + 8];
+    unsigned hz;
+    if (!v5_parse_form(form, &field, 1, &save) || !v5_number(field.value, 0, 60, &hz) ||
+        (hz && hz != 50 && hz != 60)) return V5_INVALID;
+
+    if (save && !v5_prepare_yaml(tmp, &field, 1)) return V5_IO_ERROR;
+    int prev = app_config.antiflicker;
+    enum v5_result rc = v5_update_flicker(hz);
+    if (rc != V5_OK) {
+        if (save) unlink(tmp);
+        return rc;
+    }
+    if (save && rename(tmp, app_config_path)) {
+        unlink(tmp);
+        return v5_update_flicker(prev) == V5_OK ? V5_IO_ERROR : V5_ROLLBACK_ERROR;
+    }
+    if (save || saved_hz < 0) saved_hz = save ? (int)hz : prev;
+    app_config.antiflicker = hz;
     return V5_OK;
 }
 #endif

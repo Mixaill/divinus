@@ -435,6 +435,9 @@ enum ConfigError app_config_parse(void) {
     if (err != CONFIG_OK)
         goto RET_ERR;
     parse_int(&ini, "isp", "antiflicker", -1, 60, &app_config.antiflicker);
+#ifdef DIVINUS_HISI_V5
+    if (app_config.antiflicker == -1) app_config.antiflicker = 0;
+#endif
 
     parse_bool(&ini, "mdns", "enable", &app_config.mdns_enable);
 

@@ -23,6 +23,14 @@ enum v5_result v5_update_video(const struct v5_settings *s)
     return V5_OK;
 }
 
+static int frequency;
+enum v5_result v5_update_flicker(int hz)
+{
+    if (fail_driver) return V5_DRIVER_ERROR;
+    frequency = hz;
+    return V5_OK;
+}
+
 static void fixture(const char *text)
 {
     FILE *f = fopen(app_config_path, "w");
@@ -105,5 +113,17 @@ int main(void)
     CHECK(v5_prepare_yaml(path, fields, 1));
     CHECK(!rename(path, app_config_path));
     verify("mp4:\n  mode: VBR\nnight_mode:\n  mode: auto # keep\n" ISP);
+    fixture(ISP VIDEO);
+    CHECK(v5_isp_write((char[]){"action=save&antiflicker=59"}) == V5_INVALID);
+    CHECK(v5_isp_write((char[]){"action=apply&antiflicker=50"}) == V5_OK);
+    verify(ISP VIDEO);
+    fail_rename = true;
+    CHECK(v5_isp_write((char[]){"action=save&antiflicker=60"}) == V5_IO_ERROR);
+    CHECK(frequency == 50 && app_config.antiflicker == 50);
+    fail_rename = false;
+    CHECK(v5_isp_write((char[]){"action=save&antiflicker=60"}) == V5_OK);
+    verify(ISP "  antiflicker: 60\n" VIDEO);
+    CHECK(v5_isp_write((char[]){"action=save&antiflicker=0"}) == V5_OK);
+    verify(ISP "  antiflicker: 0\n" VIDEO);
     CHECK_DONE();
 }

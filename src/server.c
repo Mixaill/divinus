@@ -874,6 +874,10 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/isp") && !req->query) {
+        camera_settings(req, v5_isp_status, v5_isp_write, -1);
+        return;
+    }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/record") && !req->query) {
         camera_settings(req, recording_status, recording_command, -1);
         return;
