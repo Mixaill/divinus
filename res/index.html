@@ -1,5 +1,6 @@
 <html>
 <head>
+	<meta charset="UTF-8">
 	<title>Divinus</title>
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<style>
@@ -18,6 +19,7 @@
 		/* Reset & base */
 		* { box-sizing: border-box; }
 		* + * { margin: .5em 0; }
+		html { overflow-y: scroll; scroll-padding-top: 4rem; }
 		body { background: var(--bg-color); color: var(--text-color); font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; margin: 0; }
 
 		/* Typography */
@@ -69,8 +71,6 @@
 		input, select { font-family: inherit; padding: 0.4em 0.6em; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--text-color); transition: border-color 0.2s; }
 		input:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(2,132,199,0.2); }
 		.box input, .box select { width: 100%; }
-		input[type=checkbox] { position: absolute; opacity: 0; }
-		input[type=checkbox]:checked + .modal { display: block; z-index: 14; }
 		.color-input { height: 2em; border: none; }
 		.range-wrap { display: table; width: 100%; }
 		.range-val { display: table-cell; width: 3em; padding-right: 0.5em; text-align: left; vertical-align: middle; font-weight: 700; }
@@ -82,12 +82,19 @@
 		.osd-table tbody { border-bottom: 2px solid var(--border); }
 		.osd-table tbody:last-child { border-bottom: none; }
 
-		/* Modals & navigation */
-		.modal { display: none; background: var(--bg-color); position: fixed; bottom: 0; left: 0; right: 0; top: 0; margin: 0; padding: 0; z-index: 10; }
-		.lbl-modal:focus, .lbl-modal:hover { cursor: pointer; opacity: .8; }
-		.menu .col { display: inline; }
-		.menu .btn { margin: -1em 0; padding: .75em; }
-		.close { position: absolute; right: 2em; top: 1.5em; }
+		/* Keep navigation separate from the current panel's actions. */
+		.menu { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; }
+		.menu a { display: inline-block; padding: .5em 1em; margin: 0; border-radius: 4px; }
+		.menu a:hover, .menu a[aria-current] { color: #fff; background: rgba(255,255,255,.15); }
+		.menu-links { margin: 0; }
+		.menu-toggle { display: none; }
+		.panel, .panel:target ~ #status { display: none; }
+		.panel:target { display: block; margin: 0; }
+		.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .6em; padding: 1em 0; border-top: 1px solid var(--border); }
+		.actions .btn { margin: 0; font-family: inherit; line-height: 1.5; }
+		.actions .restart { margin-right: auto; }
+		.osd_body .actions { padding-bottom: 0; }
+		#preview { margin-bottom: 1em; }
 
 		/* Utilities */
 		.right { float: right; }
@@ -101,7 +108,6 @@
 		.scrollx::-webkit-scrollbar-track { background: var(--card-bg); border-radius: 4px; }
 		.scrollx::-webkit-scrollbar-thumb { background: var(--border-focus); border-radius: 4px; border: 2px solid var(--card-bg); }
 		.scrollx::-webkit-scrollbar-thumb:hover { background: var(--accent); }
-		.scrolly { overflow-y: auto; }
 		.caps { text-transform: uppercase; }
 		.tracked { letter-spacing: .1em; }
 		.unl { border-bottom: 2px solid var(--border); padding-bottom: 0.3em; color: #111827; }
@@ -140,25 +146,14 @@
 			.\31 { width: 5%; } .\32 { width: 15%; } .\33 { width: 22%; } .\34 { width: 30%; } .\35 { width: 40%; } .\36 { width: 50%; }
 			.row { display: table; border-spacing: 1em 0; height: fit-content; }
 			.box > fieldset { height: 100%; margin: 0; }
-			.close { right: 4em; }
 		}
 
-		@media (max-width: 40em) {
-			.menu { position: relative; padding: .5em 0; min-height: 3em; cursor: pointer; -webkit-tap-highlight-color: rgba(0,0,0,0); tap-highlight-color: rgba(0,0,0,0); outline: none; tabindex: 0; }
-			.modal .menu.row { display: block; position: sticky; top: 0; z-index: 30; }
-			.menu b { display: block; text-align: center; padding: .5em 0; background: inherit; }
-			.menu .col * { padding: .75em 1.5em; }
-			.menu .col *:hover { background: rgba(255,255,255,0.1); }
-			.menu .col { display: block; overflow: hidden; position: absolute; height: 0; width: 100%; left: 0; top: 100%; margin: 0; background: var(--menu-bg); border: 0; border-top: 1px solid rgba(255,255,255,0.1); transition: height .3s; z-index: 20; }
-			.menu .col a { display: block; margin-top: .5em; }
-			.menu .col .lbl-modal { display: block; margin-top: .5em; }
-			.modal .menu .col { position: static; height: auto; border: 0; display: table; width: 100%; table-layout: fixed; padding: 0; border-spacing: 0.5em 0; margin-top: 0.5em; }
-			.modal .menu .col a { display: table-cell; text-align: center; vertical-align: middle; width: auto; padding: 0.6em 0; border-radius: 4px; background: rgba(255,255,255,0.1); border: 1px solid rgba(255,255,255,0.2); margin: 0; }
-			.menu:after { content: "\2261"; position: absolute; right: .225em; top: -.275em; color: #fff; font-size: 3em; z-index: 23; }
-			.menu:focus:after, .menu:active:after { content: "\2715"; right: .375em; top: .125em; font-size: 2em; }
-			.menu:focus .col, .menu:active .col { height: auto; border-top: 1px solid rgba(255,255,255,0.1); }
-			.modal .menu:after { display: none; }
-			.modal .btn.primary.close { position: static; display: table-cell; text-align: center; vertical-align: middle; width: auto; padding: 0.6em 0; margin: 0; border-radius: 4px; }
+		@media (max-width: 42em) {
+			.menu-toggle { display: block; margin: 0 0 0 auto; }
+			.menu-links { display: none; position: absolute; top: 100%; left: 0; right: 0; padding: .5em; background: var(--menu-bg); }
+			.menu-toggle[aria-expanded="true"] + .menu-links { display: block; }
+			.menu-links a { display: block; padding: .75em 1em; }
+			.actions .btn { flex: 1 1 auto; text-align: center; padding: .75em; }
 			.unl { margin-top: .25em; }
 		}
 	</style>
@@ -256,7 +251,7 @@
 						if (inputElem) elems[j].innerHTML = inputElem.value;
 					}
 				}
-				tpl.parentNode.appendChild(clone);
+				tpl.parentNode.insertBefore(clone, tpl);
 			}
 		}
 
@@ -365,7 +360,20 @@
 			apiRead('status');
 		}
 
+		function updateMenu() {
+			document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false');
+			var links = document.getElementById('navigation').getElementsByTagName('a');
+			for (var i = 0; i < links.length; i++) {
+				if (links[i].hash && links[i].hash == (location.hash || '#status'))
+					links[i].setAttribute('aria-current', 'page');
+				else
+					links[i].removeAttribute('aria-current');
+			}
+		}
+
 		function onLoad() {
+			window.onhashchange = updateMenu;
+			updateMenu();
 			apiRead('audio');
 			apiRead('jpeg');
 			apiRead('mjpeg');
@@ -408,32 +416,32 @@
 			</div>
 		</div>
 	</noscript>
-	<input type="checkbox" id="live-modal">
-	<div class="c modal vh-100 w-100 scrolly">
-		<div class="c bg-black menu pv2 row" tabindex="0">
-			<b><label for="live-modal" class="lbl-modal ph2 gray">Divinus</label></b>
-			<div class="col">
-				<a href="javascript:setSource('preview', 'video.mp4')" class="ph2">MP4</a>
-				<a href="javascript:setSource('preview', 'mjpeg')" class="ph2">MJPEG</a>
-				<a href="javascript:setSource('preview', '')" class="ph2">Stop</a>
-				<label for="live-modal" class="btn primary close">Close</label>
-			</div>
+	<nav id="navigation" class="c bg-black menu pv1" aria-label="Main">
+		<b><a href="#status" class="gray">Divinus</a></b>
+		<button type="button" id="menu-toggle" class="btn menu-toggle" aria-controls="menu-links" aria-expanded="false"
+			onclick="this.setAttribute('aria-expanded', this.getAttribute('aria-expanded') != 'true')">Menu</button>
+		<div class="menu-links" id="menu-links" onclick="document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false')">
+			<a href="#live" class="white">Live</a>
+			<a href="#media" class="white">Media</a>
+			<a href="#network" class="white">Network</a>
+			<a href="#osd" class="white">OSD</a>
+			<a href="#system" class="white">System</a>
+			<a href="image.jpg" class="white" target="_blank">Snapshot</a>
 		</div>
+	</nav>
+	<section class="panel" id="live">
 		<div class="c cont">
 			<h2 class="unl">Live</h2>
 			<div id="preview" width="100%"></div>
-		</div>
-	</div>
-	<input type="checkbox" id="media-modal">
-	<div class="c modal vh-100 w-100 scrolly">
-		<div class="c bg-black menu pv2 row" tabindex="0">
-			<b><label for="media-modal" class="lbl-modal ph2 gray">Divinus</label></b>
-			<div class="col">
-				<a href="javascript:saveConfig()" class="ph2">Save</a>
-				<a href="javascript:restartApp()" class="ph2">Restart</a>
-				<label for="media-modal" class="btn primary close">Close</label>
+			<div class="actions">
+				<button type="button" class="btn primary" onclick="setSource('preview', 'video.mp4')">MP4</button>
+				<button type="button" class="btn" onclick="setSource('preview', 'mjpeg')">MJPEG</button>
+				<button type="button" class="btn" onclick="setSource('preview', '')">Stop</button>
+				<a href="#status" class="btn">Close</a>
 			</div>
 		</div>
+	</section>
+	<section class="panel" id="media">
 		<div class="c cont">
 			<h2 class="unl">Media</h2>
 			<div class="row">
@@ -664,19 +672,14 @@
 					</fieldset>
 				</div>
 			</div>
-		</div>
-	</div>
-	<input type="checkbox" id="osd-modal">
-	<div class="c modal vh-100 w-100 scrolly">
-		<div class="c bg-black menu pv2 row" tabindex="0">
-			<b><label for="osd-modal" class="lbl-modal ph2 gray">Divinus</label></b>
-			<div class="col">
-				<a href="javascript:saveOsds()" class="ph2">Apply all</a>
-				<a href="javascript:saveConfig()" class="ph2">Save</a>
-				<a href="javascript:restartApp()" class="ph2">Restart</a>
-				<label for="osd-modal" class="btn primary close">Close</label>
+			<div class="actions">
+				<button type="button" class="btn restart" onclick="restartApp()">Restart</button>
+				<button type="button" class="btn primary" onclick="saveConfig()">Save</button>
+				<a href="#status" class="btn">Close</a>
 			</div>
 		</div>
+	</section>
+	<section class="panel" id="osd">
 		<div class="c cont">
 			<h2 class="unl">OSD</h2>
 			<div id="osd_tpl" style="display:none">
@@ -694,9 +697,6 @@
 								<td class="vm" style="padding-left:1em;">
 									<span id="osd_title" class="gray"></span>
 									<iframe name="osd_file" class="hide"></iframe>
-								</td>
-								<td class="tr vm" style="width:1%; white-space:nowrap; padding-right: 0.5em;">
-									<a href="javascript:apiApply('osd')" class="btn pe-auto" onclick="event.stopPropagation()">Apply</a>
 								</td>
 							</tr>
 						</table>
@@ -720,21 +720,21 @@
 							<tr><td><label for="osd_thick">Thickness</label></td><td><input type="number" id="osd_thick" step="0.1"></td></tr>
 							<tr><td><label for="osd_img">Local file</label></td><td><input type="text" id="osd_img" oninput="updateOsdSummary(this.id)"></td></tr>
 						</table>
+						<div class="actions">
+							<a href="javascript:apiApply('osd')" class="btn">Apply</a>
+						</div>
 					</div>
 				</div>
 			</div>
-		</div>
-	</div>
-	<input type="checkbox" id="network-modal">
-	<div class="c modal vh-100 w-100 scrolly">
-		<div class="c bg-black menu pv2 row" tabindex="0">
-			<b><label for="network-modal" class="lbl-modal ph2 gray">Divinus</label></b>
-			<div class="col">
-				<a href="javascript:saveConfig()" class="ph2">Save</a>
-				<a href="javascript:restartApp()" class="ph2">Restart</a>
-				<label for="network-modal" class="btn primary close">Close</label>
+			<div class="actions">
+				<button type="button" class="btn restart" onclick="restartApp()">Restart</button>
+				<button type="button" class="btn" onclick="saveOsds()">Apply all</button>
+				<button type="button" class="btn primary" onclick="saveConfig()">Save</button>
+				<a href="#status" class="btn">Close</a>
 			</div>
 		</div>
+	</section>
+	<section class="panel" id="network">
 		<div class="c cont">
 			<h2 class="unl">Network</h2>
 			<div class="row">
@@ -811,18 +811,14 @@
 					</fieldset>
 				</div>
 			</div>
-		</div>
-	</div>
-	<input type="checkbox" id="system-modal">
-	<div class="c modal vh-100 w-100 scrolly">
-		<div class="c bg-black menu pv2 row" tabindex="0">
-			<b><label for="system-modal" class="lbl-modal ph2 gray">Divinus</label></b>
-			<div class="col">
-			    <a href="javascript:saveConfig()" class="ph2">Save</a>
-			    <a href="javascript:restartApp()" class="ph2">Restart</a>
-				<label for="system-modal" class="btn primary close">Close</label>
+			<div class="actions">
+				<button type="button" class="btn restart" onclick="restartApp()">Restart</button>
+				<button type="button" class="btn primary" onclick="saveConfig()">Save</button>
+				<a href="#status" class="btn">Close</a>
 			</div>
 		</div>
+	</section>
+	<section class="panel" id="system">
 		<div class="c cont">
 			<h2 class="unl">System</h2>
 			<div class="row scrollx">
@@ -910,20 +906,14 @@
 					</fieldset>
 				</div>
 			</div>
+			<div class="actions">
+				<button type="button" class="btn restart" onclick="restartApp()">Restart</button>
+				<button type="button" class="btn primary" onclick="saveConfig()">Save</button>
+				<a href="#status" class="btn">Close</a>
+			</div>
 		</div>
-	</div>
-	<div class="c bg-black menu pv2 row" tabindex="0">
-		<b><a href="./" class="ph2 gray">Divinus</a></b>
-		<div class="col">
-			<label for="live-modal" class="lbl-modal ph2 white">Live</label>
-			<label for="media-modal" class="lbl-modal ph2 white">Media</label>
-			<label for="network-modal" class="lbl-modal ph2 white">Network</label>
-			<label for="osd-modal" class="lbl-modal ph2 white">OSD</label>
-			<label for="system-modal" class="lbl-modal ph2 white">System</label>
-			<a href="image.jpg" class="ph2 white" target="_blank">Snapshot</a>
-		</div>
-	</div>
-	<div class="c cont">
+	</section>
+	<div class="c cont" id="status">
 		<h2 class="unl">Status</h2>
 		<p>
 			<b>Chip identifier:</b> <span id="status_chip"></span><br>
