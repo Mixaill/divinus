@@ -141,6 +141,9 @@ int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char 
         rtcChainRtcpSrReporter(v.track) < 0 ||
         rtcChainRtcpNackResponder(v.track, hevc ? 512 : 256) < 0 ||
         rtcChainPliHandler(v.track, hevc ? request_hevc_idr : request_idr) < 0 ||
+        /* A 400 KiB IDR can overflow the UDP socket on a 100 Mbps link.
+         * Spread it over ~50 ms while allowing small pictures through. */
+        (hevc && rtcChainPacingHandler(v.track, 64000000, 3) < 0) ||
         rtcSetLocalDescription(v.pc, "offer") < 0)
         goto fail;
 
@@ -292,10 +295,23 @@ void webrtc_hevc_frame(const hal_vidstream *frame)
     pthread_mutex_unlock(&queue_lock);
 }
 
+/* The libdatachannel C pacer has no queue limit. Admit up to 40 Mbps
+ * over time with one MiB of burst credit for variable-size pictures.
+ * Keep headroom for packetization and scheduling jitter. */
+static bool admit_hevc(uint64_t *debt_until, uint64_t now_us, unsigned bytes)
+{
+    uint64_t start = *debt_until > now_us ? *debt_until : now_us;
+    uint64_t end = start + (bytes + 4ULL) / 5;
+    if (end - now_us > (1024 * 1024 + 4) / 5) return false;
+    *debt_until = end;
+    return true;
+}
+
 static void *send_hevc(void *unused)
 {
     (void)unused;
     struct picture pic = {0};
+    uint64_t debt_until = 0;
     pthread_mutex_lock(&queue_lock);
     while (!stopping) {
         while (!pending.data.offset && !stopping) pthread_cond_wait(&ready, &queue_lock);
@@ -306,9 +322,15 @@ static void *send_hevc(void *unused)
         pending.data.offset = 0;
         pthread_mutex_unlock(&queue_lock);
         pthread_mutex_lock(&lock);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        uint64_t us = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+        bool admit = admit_hevc(&debt_until, us, pic.data.offset);
         for (unsigned i = 0; i < VIEWERS; i++) {
             struct viewer *v = &viewers[i];
-            if (v->hevc && v->open && (v->synced || pic.idr))
+            if (!v->hevc || !v->open) continue;
+            if (!admit) v->synced = false;
+            else if (v->synced || pic.idr)
                 send_picture(v, pic.pts, pic.data.buf, pic.data.offset);
         }
         pthread_mutex_unlock(&lock);
