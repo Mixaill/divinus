@@ -352,6 +352,271 @@ int region_prepare_bitmap(char *path, hal_bitmap *bitmap) {
     return EXIT_SUCCESS;
 }
 
+static int region_update(char id)
+{
+    int rc = 0;
+    if (!EMPTY(osds[id].text))
+    {
+        char out[80] = "";
+        strncpy(out, osds[id].text, sizeof(out) - 1);
+        if (strstr(out, "$"))
+        {
+            region_fill_formatted(out);
+            osds[id].updt = 1;
+        }
+
+        if (osds[id].updt) {
+            char font[256];
+            char *dirs[] = {
+                ".",
+                "/oem/usr/share",
+                "/usr/local/share/fonts",
+                "/usr/share/fonts/truetype",
+                "/usr/share/fonts",
+                NULL};
+            char **dir = dirs;
+            while (*dir) {
+                sprintf(font, "%s/%s.ttf", *dir, osds[id].font);
+                if (!access(font, F_OK)) goto found_font;
+                sprintf(font, "%s/%s2.ttf", *dir++, osds[id].font);
+                if (!access(font, F_OK)) goto found_font;
+            }
+            HAL_DANGER("region", "Font \"%s\" not found!\n", osds[id].font);
+            return -1;
+found_font:;
+            hal_bitmap bitmap = text_create_rendered(font, osds[id].size, out, osds[id].color,
+                osds[id].outl, osds[id].thick);
+            hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
+                .x = osds[id].posx, .y = osds[id].posy };
+            switch (plat) {
+#ifdef DIVINUS_HISI_V5
+                case HAL_PLATFORM_V5:
+                    if ((rc = v5_region_set(id, rect, osds[id].opal, &bitmap)))
+                        HAL_DANGER("osd", "Cannot display region %d\n", id);
+                    break;
+#elif defined(__ARM_PCS_VFP)
+                case HAL_PLATFORM_I6:
+                    i6_region_create(id, rect, osds[id].opal);
+                    i6_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_I6C:
+                    i6c_region_create(id, rect, osds[id].opal);
+                    i6c_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_M6:
+                    m6_region_create(id, rect, osds[id].opal);
+                    m6_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_RK:
+                    rk_region_create(id, rect, osds[id].opal);
+                    rk_region_setbitmap(id, &bitmap);
+                    break;
+#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+                case HAL_PLATFORM_GM:
+                    gm_region_setbitmap(id, &bitmap);
+                    gm_region_create(id, rect, osds[id].opal);
+                    break;
+                case HAL_PLATFORM_V1:
+                    v1_region_create(id, rect, osds[id].opal);
+                    v1_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_V2:
+                    v2_region_create(id, rect, osds[id].opal);
+                    v2_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_V3:
+                    v3_region_create(id, rect, osds[id].opal);
+                    v3_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_V4:
+                    v4_region_create(id, rect, osds[id].opal);
+                    v4_region_setbitmap(id, &bitmap);
+                    break;
+                case HAL_PLATFORM_AK:
+                    ak_region_create(id, rect, osds[id].opal);
+                    ak_region_setbitmap(id, &bitmap);
+                    break;
+                #if __ARM_ARCH == 6
+                case HAL_PLATFORM_F1:
+                    f1_region_create(&osds[id].hand, rect, osds[id].opal);
+                    f1_region_setbitmap(&osds[id].hand, &bitmap);
+                    break;
+                case HAL_PLATFORM_F2:
+                    f2_region_create(&osds[id].hand, rect, osds[id].opal);
+                    f2_region_setbitmap(&osds[id].hand, &bitmap);
+                    break;
+                #endif
+#elif defined(__mips__)
+                case HAL_PLATFORM_T31:
+                    t31_region_create(&osds[id].hand, rect, osds[id].opal);
+                    t31_region_setbitmap(&osds[id].hand, &bitmap);
+                    break;
+#elif defined(__riscv) || defined(__riscv__)
+                case HAL_PLATFORM_CVI:
+                    cvi_region_create(id, rect, osds[id].opal);
+                    cvi_region_setbitmap(id, &bitmap);
+                    break;
+#endif
+            }
+            free(bitmap.data);
+        }
+    }
+    else if (EMPTY(osds[id].text) && osds[id].updt)
+    {
+        char img[64] = {0};
+        if (EMPTY(osds[id].img))
+            sprintf(img, "/tmp/osd%d.bmp", id);
+        else strncpy(img, osds[id].img, sizeof(osds[id].img) - 1);
+        if (!access(img, F_OK))
+        {
+            hal_bitmap bitmap;
+            int ret;
+            if (ENDS_WITH(img, ".png"))
+                ret = region_prepare_image(img, &bitmap);
+            else
+                ret = region_prepare_bitmap(img, &bitmap);
+            if (ret) return ret;
+            {
+                hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
+                    .x = osds[id].posx, .y = osds[id].posy };
+                switch (plat) {
+#ifdef DIVINUS_HISI_V5
+                    case HAL_PLATFORM_V5:
+                        if ((rc = v5_region_set(id, rect, osds[id].opal, &bitmap)))
+                            HAL_DANGER("osd", "Cannot display region %d\n", id);
+                        break;
+#elif defined(__ARM_PCS_VFP)
+                    case HAL_PLATFORM_I6:
+                        i6_region_create(id, rect, osds[id].opal);
+                        i6_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_I6C:
+                        i6c_region_create(id, rect, osds[id].opal);
+                        i6c_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_M6:
+                        m6_region_create(id, rect, osds[id].opal);
+                        m6_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_RK:
+                        rk_region_create(id, rect, osds[id].opal);
+                        rk_region_setbitmap(id, &bitmap);
+                        break;
+#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+                    case HAL_PLATFORM_GM:
+                        gm_region_create(id, rect, osds[id].opal);
+                        gm_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_V1:
+                        v1_region_create(id, rect, osds[id].opal);
+                        v1_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_V2:
+                        v2_region_create(id, rect, osds[id].opal);
+                        v2_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_V3:
+                        v3_region_create(id, rect, osds[id].opal);
+                        v3_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_V4:
+                        v4_region_create(id, rect, osds[id].opal);
+                        v4_region_setbitmap(id, &bitmap);
+                        break;
+                    case HAL_PLATFORM_AK:
+                        ak_region_create(id, rect, osds[id].opal);
+                        ak_region_setbitmap(id, &bitmap);
+                        break;
+                    #if __ARM_ARCH == 6
+                    case HAL_PLATFORM_F1:
+                        f1_region_create(&osds[id].hand, rect, osds[id].opal);
+                        f1_region_setbitmap(&osds[id].hand, &bitmap);
+                        break;
+                    case HAL_PLATFORM_F2:
+                        f2_region_create(&osds[id].hand, rect, osds[id].opal);
+                        f2_region_setbitmap(&osds[id].hand, &bitmap);
+                        break;
+                    #endif
+#elif defined(__mips__)
+                    case HAL_PLATFORM_T31:
+                        t31_region_create(&osds[id].hand, rect, osds[id].opal);
+                        t31_region_setbitmap(&osds[id].hand, &bitmap);
+                        break;
+#elif defined(__riscv) || defined(__riscv__)
+                    case HAL_PLATFORM_CVI:
+                        cvi_region_create(id, rect, osds[id].opal);
+                        cvi_region_setbitmap(id, &bitmap);
+                        break;
+#endif
+                }
+                free(bitmap.data);
+            }
+        }
+        else
+            switch (plat) {
+#ifdef DIVINUS_HISI_V5
+                case HAL_PLATFORM_V5: rc = v5_region_remove(id); break;
+#elif defined(__ARM_PCS_VFP)
+                case HAL_PLATFORM_I6:  i6_region_destroy(id); break;
+                case HAL_PLATFORM_I6C: i6c_region_destroy(id); break;
+                case HAL_PLATFORM_M6:  m6_region_destroy(id); break;
+                case HAL_PLATFORM_RK:  rk_region_destroy(id); break;
+#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
+                case HAL_PLATFORM_GM:  gm_region_destroy(id); break;
+                case HAL_PLATFORM_V1:  v1_region_destroy(id); break;
+                case HAL_PLATFORM_V2:  v2_region_destroy(id); break;
+                case HAL_PLATFORM_V3:  v3_region_destroy(id); break;
+                case HAL_PLATFORM_V4:  v4_region_destroy(id); break;
+                case HAL_PLATFORM_AK:  ak_region_destroy(id); break;
+                #if __ARM_ARCH == 6
+                case HAL_PLATFORM_F1:  f1_region_destroy(&osds[id].hand); break;
+                case HAL_PLATFORM_F2:  f2_region_destroy(&osds[id].hand); break;
+                #endif
+#elif defined(__mips__)
+                case HAL_PLATFORM_T31: t31_region_destroy(&osds[id].hand); break;
+#elif defined(__riscv) || defined(__riscv__)
+                case HAL_PLATFORM_CVI: cvi_region_destroy(id); break;
+#endif
+            }
+    }
+    return rc;
+}
+
+#ifdef DIVINUS_HISI_V5
+static pthread_mutex_t overlay_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool overlay_ready;
+
+osd region_current(char id)
+{
+    pthread_mutex_lock(&overlay_lock);
+    osd current = osds[id];
+    pthread_mutex_unlock(&overlay_lock);
+    return current;
+}
+
+/* Render a complete edit on the HTTP thread under the same lock as
+ * periodic substitutions. A rejected edit must leave the previous layer. */
+int region_replace(char id, const osd *next)
+{
+    pthread_mutex_lock(&overlay_lock);
+    int rc = -1;
+    if (overlay_ready && keepRunning) {
+        osd previous = osds[id];
+        osds[id] = *next;
+        osds[id].updt = 1;
+        rc = region_update(id);
+        if (rc) {
+            osds[id] = previous;
+            osds[id].updt = 1;
+            rc = region_update(id) ? -2 : -1;
+        }
+        osds[id].updt = 0;
+    }
+    pthread_mutex_unlock(&overlay_lock);
+    return rc;
+}
+#endif
+
 void *region_thread(void) {
     switch (plat) {
 #if defined(__ARM_PCS_VFP)
@@ -361,6 +626,7 @@ void *region_thread(void) {
 #endif
     }
 
+#ifndef DIVINUS_HISI_V5
     for (char id = 0; id < MAX_OSD; id++)
     {
         if (!EMPTY(osds[id].text) || !EMPTY(osds[id].img)) continue;
@@ -369,236 +635,29 @@ void *region_thread(void) {
         osds[id].img[0] = '\0';
     }
 
+#else
+    pthread_mutex_lock(&overlay_lock);
+    overlay_ready = true;
+    pthread_mutex_unlock(&overlay_lock);
+#endif
     while (keepRunning) {
         for (char id = 0; id < MAX_OSD; id++) {
-            if (!EMPTY(osds[id].text))
-            {
-                char out[80] = "";
-                strncpy(out, osds[id].text, sizeof(out) - 1);
-                if (strstr(out, "$"))
-                {
-                    region_fill_formatted(out);
-                    osds[id].updt = 1;
-                }
-
-                if (osds[id].updt) {
-                    char font[256];
-                    char *dirs[] = {
-                        ".",
-                        "/oem/usr/share",
-                        "/usr/local/share/fonts",
-                        "/usr/share/fonts/truetype",
-                        "/usr/share/fonts",
-                        NULL};
-                    char **dir = dirs;
-                    while (*dir) {
-                        sprintf(font, "%s/%s.ttf", *dir, osds[id].font);
-                        if (!access(font, F_OK)) goto found_font;
-                        sprintf(font, "%s/%s2.ttf", *dir++, osds[id].font);
-                        if (!access(font, F_OK)) goto found_font;
-                    }
-                    HAL_DANGER("region", "Font \"%s\" not found!\n", osds[id].font);
-                    continue;
-found_font:;
-                    hal_bitmap bitmap = text_create_rendered(font, osds[id].size, out, osds[id].color,
-                        osds[id].outl, osds[id].thick);
-                    hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
-                        .x = osds[id].posx, .y = osds[id].posy };
-                    switch (plat) {
 #ifdef DIVINUS_HISI_V5
-                        case HAL_PLATFORM_V5:
-                            if (v5_region_set(id, rect, osds[id].opal, &bitmap))
-                                HAL_DANGER("osd", "Cannot display region %d\n", id);
-                            break;
-#elif defined(__ARM_PCS_VFP)
-                        case HAL_PLATFORM_I6:
-                            i6_region_create(id, rect, osds[id].opal);
-                            i6_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_I6C:
-                            i6c_region_create(id, rect, osds[id].opal);
-                            i6c_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_M6:
-                            m6_region_create(id, rect, osds[id].opal);
-                            m6_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_RK:
-                            rk_region_create(id, rect, osds[id].opal);
-                            rk_region_setbitmap(id, &bitmap);
-                            break;
-#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
-                        case HAL_PLATFORM_GM:
-                            gm_region_setbitmap(id, &bitmap);
-                            gm_region_create(id, rect, osds[id].opal);
-                            break;
-                        case HAL_PLATFORM_V1:
-                            v1_region_create(id, rect, osds[id].opal);
-                            v1_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_V2:
-                            v2_region_create(id, rect, osds[id].opal);
-                            v2_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_V3:
-                            v3_region_create(id, rect, osds[id].opal);
-                            v3_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_V4:
-                            v4_region_create(id, rect, osds[id].opal);
-                            v4_region_setbitmap(id, &bitmap);
-                            break;
-                        case HAL_PLATFORM_AK:
-                            ak_region_create(id, rect, osds[id].opal);
-                            ak_region_setbitmap(id, &bitmap);
-                            break;
-                        #if __ARM_ARCH == 6
-                        case HAL_PLATFORM_F1:
-                            f1_region_create(&osds[id].hand, rect, osds[id].opal);
-                            f1_region_setbitmap(&osds[id].hand, &bitmap);
-                            break;
-                        case HAL_PLATFORM_F2:
-                            f2_region_create(&osds[id].hand, rect, osds[id].opal);
-                            f2_region_setbitmap(&osds[id].hand, &bitmap);
-                            break;
-                        #endif
-#elif defined(__mips__)
-                        case HAL_PLATFORM_T31:
-                            t31_region_create(&osds[id].hand, rect, osds[id].opal);
-                            t31_region_setbitmap(&osds[id].hand, &bitmap);
-                            break;
-#elif defined(__riscv) || defined(__riscv__)
-                        case HAL_PLATFORM_CVI:
-                            cvi_region_create(id, rect, osds[id].opal);
-                            cvi_region_setbitmap(id, &bitmap);
-                            break;
+            pthread_mutex_lock(&overlay_lock);
 #endif
-                    }
-                    free(bitmap.data);
-                }
-            }
-            else if (EMPTY(osds[id].text) && osds[id].updt)
-            {
-                char img[64];
-                if (EMPTY(osds[id].img))
-                    sprintf(img, "/tmp/osd%d.bmp", id);
-                else strncpy(img, osds[id].img, sizeof(osds[id].img) - 1);
-                if (!access(img, F_OK))
-                {
-                    hal_bitmap bitmap;
-                    int ret;
-                    if (ENDS_WITH(img, ".png"))
-                        ret = region_prepare_image(img, &bitmap);
-                    else
-                        ret = region_prepare_bitmap(img, &bitmap);
-                    if (!ret)
-                    {
-                        hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
-                            .x = osds[id].posx, .y = osds[id].posy };
-                        switch (plat) {
-#ifdef DIVINUS_HISI_V5
-                            case HAL_PLATFORM_V5:
-                                if (v5_region_set(id, rect, osds[id].opal, &bitmap))
-                                    HAL_DANGER("osd", "Cannot display region %d\n", id);
-                                break;
-#elif defined(__ARM_PCS_VFP)
-                            case HAL_PLATFORM_I6:
-                                i6_region_create(id, rect, osds[id].opal);
-                                i6_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_I6C:
-                                i6c_region_create(id, rect, osds[id].opal);
-                                i6c_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_M6:
-                                m6_region_create(id, rect, osds[id].opal);
-                                m6_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_RK:
-                                rk_region_create(id, rect, osds[id].opal);
-                                rk_region_setbitmap(id, &bitmap);
-                                break;
-#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
-                            case HAL_PLATFORM_GM:
-                                gm_region_create(id, rect, osds[id].opal);
-                                gm_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_V1:
-                                v1_region_create(id, rect, osds[id].opal);
-                                v1_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_V2:
-                                v2_region_create(id, rect, osds[id].opal);
-                                v2_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_V3:
-                                v3_region_create(id, rect, osds[id].opal);
-                                v3_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_V4:
-                                v4_region_create(id, rect, osds[id].opal);
-                                v4_region_setbitmap(id, &bitmap);
-                                break;
-                            case HAL_PLATFORM_AK:
-                                ak_region_create(id, rect, osds[id].opal);
-                                ak_region_setbitmap(id, &bitmap);
-                                break;
-                            #if __ARM_ARCH == 6
-                            case HAL_PLATFORM_F1:
-                                f1_region_create(&osds[id].hand, rect, osds[id].opal);
-                                f1_region_setbitmap(&osds[id].hand, &bitmap);
-                                break;
-                            case HAL_PLATFORM_F2:
-                                f2_region_create(&osds[id].hand, rect, osds[id].opal);
-                                f2_region_setbitmap(&osds[id].hand, &bitmap);
-                                break;
-                            #endif
-#elif defined(__mips__)
-                            case HAL_PLATFORM_T31:
-                                t31_region_create(&osds[id].hand, rect, osds[id].opal);
-                                t31_region_setbitmap(&osds[id].hand, &bitmap);
-                                break;
-#elif defined(__riscv) || defined(__riscv__)
-                            case HAL_PLATFORM_CVI:
-                                cvi_region_create(id, rect, osds[id].opal);
-                                cvi_region_setbitmap(id, &bitmap);
-                                break;
-#endif
-                        }
-                        free(bitmap.data);
-                    }
-                }
-                else
-                    switch (plat) {
-#ifdef DIVINUS_HISI_V5
-                        case HAL_PLATFORM_V5: v5_region_remove(id); break;
-#elif defined(__ARM_PCS_VFP)
-                        case HAL_PLATFORM_I6:  i6_region_destroy(id); break;
-                        case HAL_PLATFORM_I6C: i6c_region_destroy(id); break;
-                        case HAL_PLATFORM_M6:  m6_region_destroy(id); break;
-                        case HAL_PLATFORM_RK:  rk_region_destroy(id); break;
-#elif defined(__arm__) && !defined(__ARM_PCS_VFP)
-                        case HAL_PLATFORM_GM:  gm_region_destroy(id); break;
-                        case HAL_PLATFORM_V1:  v1_region_destroy(id); break;
-                        case HAL_PLATFORM_V2:  v2_region_destroy(id); break;
-                        case HAL_PLATFORM_V3:  v3_region_destroy(id); break;
-                        case HAL_PLATFORM_V4:  v4_region_destroy(id); break;
-                        case HAL_PLATFORM_AK:  ak_region_destroy(id); break;
-                        #if __ARM_ARCH == 6
-                        case HAL_PLATFORM_F1:  f1_region_destroy(&osds[id].hand); break;
-                        case HAL_PLATFORM_F2:  f2_region_destroy(&osds[id].hand); break;
-                        #endif
-#elif defined(__mips__)
-                        case HAL_PLATFORM_T31: t31_region_destroy(&osds[id].hand); break;
-#elif defined(__riscv) || defined(__riscv__)
-                        case HAL_PLATFORM_CVI: cvi_region_destroy(id); break;
-#endif
-                    }
-            }
+            region_update(id);
             osds[id].updt = 0;
+#ifdef DIVINUS_HISI_V5
+            pthread_mutex_unlock(&overlay_lock);
+#endif
         }
         sleep(1);
     }
+#ifdef DIVINUS_HISI_V5
+    pthread_mutex_lock(&overlay_lock);
+    overlay_ready = false;
+    pthread_mutex_unlock(&overlay_lock);
+#endif
 
     switch (plat) {
 #ifdef DIVINUS_HISI_V5

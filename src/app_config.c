@@ -445,11 +445,11 @@ enum ConfigError app_config_parse(void) {
             int val;
             region_defaults(&osds[i], i);
             sprintf(param, "reg%d_img", i);
-            parse_param_value(&ini, "osd", param, osds[i].img);
+            parse_param_value_n(&ini, "osd", param, osds[i].img, sizeof(osds[i].img));
             sprintf(param, "reg%d_text", i);
-            parse_param_value(&ini, "osd", param, osds[i].text);
+            parse_param_value_n(&ini, "osd", param, osds[i].text, sizeof(osds[i].text));
             sprintf(param, "reg%d_font", i);
-            parse_param_value(&ini, "osd", param, osds[i].font);
+            parse_param_value_n(&ini, "osd", param, osds[i].font, sizeof(osds[i].font));
             sprintf(param, "reg%d_opal", i);
             err = parse_int(&ini, "osd", param, 0, UCHAR_MAX, &val);
             if (err == CONFIG_OK) osds[i].opal = (unsigned char)val;

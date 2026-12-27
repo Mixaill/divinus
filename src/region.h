@@ -75,5 +75,9 @@ extern char timefmt[64];
 
 void region_defaults(osd *o, int id);
 void region_fill_formatted(char *str);
+#ifdef DIVINUS_HISI_V5
+osd region_current(char id);
+int region_replace(char id, const osd *next);
+#endif
 int region_start();
 void region_stop();
