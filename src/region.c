@@ -174,7 +174,7 @@ int region_parse_bitmap(FILE **file, bitmapfile *bmpFile, bitmapinfo *bmpInfo) {
 
 int region_prepare_image(char *path, hal_bitmap *bitmap) {
     FILE *file;
-    unsigned char *bitmapdata, *bitmapout;
+    unsigned char *bitmapdata = NULL, *bitmapout = NULL;
     unsigned short *dest;
 
     if (!path)
@@ -182,13 +182,23 @@ int region_prepare_image(char *path, hal_bitmap *bitmap) {
     if (!(file = fopen(path, "rb")))
         HAL_ERROR("region", "Opening the bitmap failed!\n");
 
+    /* Reject incomplete uploads even if all scanlines already decoded. */
+    static const unsigned char end[] = {0,0,0,0, 'I','E','N','D', 174,66,96,130};
+    unsigned char tail[sizeof(end)];
+    if (fseek(file, -(long)sizeof(end), SEEK_END) ||
+        fread(tail, 1, sizeof(tail), file) != sizeof(tail) ||
+        memcmp(tail, end, sizeof(end)) || fseek(file, 0, SEEK_SET)) {
+        fclose(file);
+        return EXIT_FAILURE;
+    }
+
     spng_ctx *ctx = spng_ctx_new(0);
     if (!ctx) {
         HAL_DANGER("server", "Constructing the PNG decoder context failed!\n");
         goto png_error;
     }
 
-    spng_set_crc_action(ctx, SPNG_CRC_USE, SPNG_CRC_USE);
+    if (spng_set_image_limits(ctx, 8192, 8192)) goto png_error;
     spng_set_chunk_limits(ctx,
         app_config.web_server_thread_stack_size,
         app_config.web_server_thread_stack_size);
@@ -224,37 +234,43 @@ int region_prepare_image(char *path, hal_bitmap *bitmap) {
         goto png_error;
     }
 
+    if (bitmapsize > 4u * 4096 * 2160) goto png_error;
+#ifdef DIVINUS_HISI_V5
+    if (ihdr.width > app_config.mp4_width || ihdr.height > app_config.mp4_height)
+        goto png_error;
+#endif
     bitmapdata = malloc(bitmapsize);
     if (!bitmapdata) {
-        HAL_DANGER("server", "Allocating the PNG bitmap input buffer for size %u failed!\n", bitmapsize);
+        HAL_DANGER("server", "Allocating the PNG bitmap input buffer for size %zu failed!\n", bitmapsize);
         goto png_error;
     }
 
     bitmapout = malloc(bitmapsize / 2);
     if (!bitmapout) {
-        HAL_DANGER("server", "Allocating the PNG bitmap output buffer for size %u failed!\n", bitmapsize / 2);
+        HAL_DANGER("server", "Allocating the PNG bitmap output buffer for size %zu failed!\n", bitmapsize / 2);
         goto png_error;
     }
 
-    err = spng_decode_image(ctx, bitmapdata, bitmapsize, SPNG_FMT_RGBA8, 0);
-    if (!bitmapdata) {
+    err = spng_decode_image(ctx, bitmapdata, bitmapsize, SPNG_FMT_RGBA8, SPNG_DECODE_TRNS);
+    if (!err) err = spng_decode_chunks(ctx);
+    if (err) {
         HAL_DANGER("server", "Decoding the PNG image failed!\nError: %s\n", spng_strerror(err));
         goto png_error;
     }
 
     dest = (unsigned short*)bitmapout;
-    for (int i = 0; i < bitmapsize; i += 4) {
+    for (size_t i = 0; i < bitmapsize; i += 4) {
         *dest = ((bitmapdata[i + 3] & 0x80) << 8) | ((bitmapdata[i + 0] & 0xF8) << 7) |
             ((bitmapdata[i + 1] & 0xF8) << 2) | ((bitmapdata[i + 2] & 0xF8) >> 3);
         dest++;
     }
     free(bitmapdata);
-
+    spng_ctx_free(ctx);
     fclose(file);
 
     bitmap->data = bitmapout;
     bitmap->dim.width = ihdr.width;
-    bitmap->dim.height = abs(ihdr.height);
+    bitmap->dim.height = ihdr.height;
 
     return EXIT_SUCCESS;
 
