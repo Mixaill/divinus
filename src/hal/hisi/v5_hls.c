@@ -19,7 +19,7 @@ static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static bool scaled, created, receiving, bound, mirror, flip;
 static struct BitBuf init, segments[SLOTS];
 static unsigned sequence, available, cached;
-static time_t expires;
+static time_t expires, last_publish;
 
 static time_t now(void)
 {
@@ -94,6 +94,16 @@ static void stop(void)
     if (scaled && ss_mpi_vpss_disable_chn(0, 2))
         HAL_DANGER("hls", "Failed to disable scaling\n");
     bound = receiving = created = scaled = false;
+}
+
+/* The preview codec, parameter sets and one-second time base are fixed.
+ * A short VENC interruption must not evict fragments already advertised
+ * to a player. Bound retries when no new segment can be published. */
+static bool finish_session(bool interrupted)
+{
+    time_t t = now();
+    if (interrupted && available && t < expires && t - last_publish < WINDOW)
+        return true;
     free(init.buf);
     init = (struct BitBuf){0};
     for (unsigned i = 0; i < SLOTS; ++i) {
@@ -101,8 +111,9 @@ static void stop(void)
         segments[i] = (struct BitBuf){0};
     }
     available = cached = 0;
-    expires = 0;
+    expires = last_publish = 0;
     pthread_cond_broadcast(&ready);
+    return false;
 }
 
 struct mux {
@@ -180,6 +191,7 @@ static int publish(struct mux *m)
     segments[sequence++ % SLOTS] = fragment;
     cached += fragment.size;
     ++available;
+    last_publish = now();
     pthread_cond_broadcast(&ready);
     pthread_mutex_unlock(&lock);
     m->frames = m->data.offset = 0;
@@ -230,6 +242,7 @@ void *v5_hls_run(void *arg)
     pthread_mutex_lock(&lock);
     while (keepRunning) {
         if (now() >= expires) {
+            if (available) finish_session(false);
             pthread_mutex_unlock(&lock);
             usleep(100000);
             pthread_mutex_lock(&lock);
@@ -250,7 +263,13 @@ void *v5_hls_run(void *arg)
         }
         free(mux.data.buf);
         stop();
+        if (finish_session(keepRunning && fd.fd >= 0)) {
+            pthread_mutex_unlock(&lock);
+            usleep(100000);
+            pthread_mutex_lock(&lock);
+        }
     }
+    if (available) finish_session(false);
     pthread_mutex_unlock(&lock);
     return NULL;
 }
