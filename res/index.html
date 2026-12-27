@@ -105,14 +105,17 @@
 		.video-settings .panel:not(#live) .cont > .actions button,
 		.video-settings a[href^="javascript:"] { display: none; }
 		.video-settings #video-form { display: block; }
+		.video-settings #osd .cont > .actions { display: none; }
 		.video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
+		#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
+		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
 		.video-grid fieldset { margin: 0; min-width: 0; }
 		.video-grid label { display: grid; grid-template-columns: 1fr 40%; gap: 1em; align-items: center; }
 		.video-grid input, .video-grid select { margin: 0; width: 100%; min-width: 0; padding: .6em; }
-		#video-storage, #night-storage { color: #475569; margin: 1em 0; }
-		#video-message, #night-message { margin: 0 auto 0 0; }
-		#video-message.error, #night-message.error { color: #b91c1c; }
-		#video-form button:disabled, #night-form button:disabled { opacity: .6; cursor: default; }
+		#video-storage, #night-storage, #overlay-storage { color: #475569; margin: 1em 0; }
+		#video-message, #night-message, #overlay-message { margin: 0 auto 0 0; }
+		#video-message.error, #night-message.error, #overlay-message.error { color: #b91c1c; }
+		#video-form button:disabled, #night-form button:disabled, #overlay-form button:disabled { opacity: .6; cursor: default; }
 
 		/* Utilities */
 		.right { float: right; }
@@ -172,8 +175,10 @@
 			.menu-toggle[aria-expanded="true"] + .menu-links { display: block; }
 			.menu-links a { display: block; padding: .75em 1em; }
 			.actions .btn { flex: 1 1 auto; text-align: center; padding: .75em; }
-			#video-message, #night-message { width: 100%; }
-			.video-grid fieldset { padding: 1em; }
+			#video-message, #night-message, #overlay-message { width: 100%; }
+			#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
+		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
+		.video-grid fieldset { padding: 1em; }
 			.unl { margin-top: .25em; }
 		}
 	</style>
@@ -501,7 +506,7 @@
 			var imgElem = document.getElementById(base + '_img');
 			var titleElem = document.getElementById(base + '_title');
 			if (textElem && imgElem && titleElem) {
-				titleElem.innerHTML = imgElem.value ? imgElem.value : textElem.value;
+				titleElem.textContent = imgElem.value ? imgElem.value : textElem.value;
 			}
 		}
 
@@ -516,10 +521,13 @@
 						document.getElementById('mp4-preview').classList.remove('primary');
 					}
 					if (status.video_settings) {
-						setupVideoSettings();
+						setupVideoSettings(status.osd_slots);
+						if (status.osd_slots) setupOverlay(status.osd_slots);
 						if (status.night_settings) setupNightSettings();
 					}
 					else {
+						duplicateRows('osd', 10);
+						for (var i = 0; i < 10; i++) apiRead('osd/' + i);
 						apiRead('isp');
 						apiRead('mp4');
 					}
@@ -542,7 +550,7 @@
 
 		// The single-channel backend applies one complete set without
 		// stopping the stream. Use the same controls as the generic UI.
-		function setupVideoSettings() {
+		function setupVideoSettings(osdSlots) {
 			document.body.classList.add('video-settings');
 			apiRead('mp4', function(stream) {
 				document.getElementById('video-summary').textContent =
@@ -564,7 +572,7 @@
 			fields.bitrate.max = 100000;
 			fields.gop.min = 1;
 			fields.gop.max = 65536;
-			document.querySelectorAll('#network, #osd, #system').forEach(function(panel) {
+			document.querySelectorAll(osdSlots ? '#network, #system' : '#network, #osd, #system').forEach(function(panel) {
 				panel.querySelectorAll('input, select, button').forEach(function(el) { el.disabled = true; });
 				var note = document.createElement('p');
 				note.textContent = 'Read only on this camera. Video settings are available under Media.';
@@ -572,6 +580,28 @@
 			});
 
 			setupForm('video', 'settings', fields);
+		}
+
+		function setupOverlay(count) {
+			var form = document.getElementById('overlay-form');
+			form.hidden = false;
+			var slot = document.getElementById('overlay-region');
+			for (var i = 0; i < count; ++i) slot.add(new Option('Region ' + (i + 1), i));
+			var fields = {};
+			form.querySelectorAll('[name]').forEach(function(input) {
+				fields[input.name] = input;
+			});
+			function validate() {
+				var value = fields.text.value;
+				fields.text.setCustomValidity(new Blob([value]).size > 79 || /["#;]| $/.test(value) ?
+					'Use up to 79 bytes. Remove double quotes, #, semicolons and trailing spaces.' : '');
+			}
+			fields.text.oninput = validate;
+			slot.onchange = function() {
+				setupForm('overlay', 'osd/' + slot.value, fields);
+				fields.text.setCustomValidity('');
+			};
+			slot.onchange();
 		}
 
 		function showNight(data) {
@@ -677,9 +707,6 @@
 			toggleRecord(document.getElementById('record_state'));
 			apiRead('time');
 
-			duplicateRows('osd', 10);
-			for (var i = 0; i < 10; i++)
-				apiRead('osd/' + i);
 
 			setInterval(every5Sec, 5000);
 		}
@@ -998,6 +1025,34 @@
 	<section class="panel" id="osd">
 		<div class="c cont">
 			<h2 class="unl">OSD</h2>
+			<form id="overlay-form" hidden>
+				<p>Main stream only. Use $t for the camera clock or $T for the temperature.</p>
+				<div class="video-grid">
+					<fieldset disabled>
+						<legend>Overlay</legend>
+						<label>Region<select id="overlay-region"></select></label>
+						<label>Text<input type="text" name="text" maxlength="79" placeholder="Empty to clear"></label>
+						<label>Font family<input type="text" name="font" required maxlength="31"></label>
+						<label>Font size<input type="number" name="size" min="8" max="160" step="0.1" required></label>
+						<label>Opacity (0–255)<input type="number" name="opal" min="0" max="255" required></label>
+					</fieldset>
+					<fieldset disabled>
+						<legend>Position and color</legend>
+						<label>Left (px)<input type="number" name="posx" min="0" max="3838" required></label>
+						<label>Top (px)<input type="number" name="posy" min="0" max="2158" required></label>
+						<label>Text color<input type="color" name="color" class="color-input"></label>
+						<label>Outline color<input type="color" name="outl" class="color-input"></label>
+						<label>Outline width<input type="number" name="thick" min="0" max="8" step="0.1" required></label>
+					</fieldset>
+				</div>
+				<p id="overlay-storage"></p>
+				<div class="actions">
+					<span id="overlay-message" role="status" aria-live="polite"></span>
+					<button type="button" class="btn" id="overlay-apply" disabled>Apply</button>
+					<button type="submit" class="btn primary" disabled>Save</button>
+					<a href="#status" class="btn">Close</a>
+				</div>
+			</form>
 			<div id="osd_tpl" style="display:none">
 				<div class="w-100 box osd_sect">
 					<div class="m0 p1 osd_head" onclick="var p=this.parentNode; p.className=p.className.indexOf(' open')>-1?p.className.replace(' open',''):p.className+' open'">
