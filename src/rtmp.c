@@ -12,7 +12,8 @@ typedef struct RtmpPacket {
 static const size_t MAX_QUEUE_BYTES = 512 * 1024;
 
 static int socket_fd = -1;
-static char rtmp_url[256];
+static bool stopping;
+static void stop_workers(void);
 static pthread_t recvPid, sndPid;
 static pthread_mutex_t rtmp_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t queue_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -35,8 +36,8 @@ static int send_data(const void *buf, size_t len) {
     const char *p = buf;
     while (len > 0) {
         sent = send(socket_fd, p, len, MSG_NOSIGNAL);
-        if (sent < 0) {
-            if (errno == EINTR) continue;
+        if (sent <= 0) {
+            if (sent < 0 && errno == EINTR) continue;
             return -1;
         }
         p += sent;
@@ -152,6 +153,10 @@ static int rtmp_send_packet(int message_type, int stream_id, const void *data, i
 static void queue_push(int type, int stream_id, int timestamp, const void *data, size_t len, bool force) {
     pthread_mutex_lock(&queue_mutex);
 
+    if (stopping) {
+        pthread_mutex_unlock(&queue_mutex);
+        return;
+    }
     if (!force && queue_total_bytes + len > MAX_QUEUE_BYTES) {
         HAL_WARNING("rtmp", "Queue full (%zu/%zu bytes), dropping packet!\n", queue_total_bytes, MAX_QUEUE_BYTES);
         pthread_mutex_unlock(&queue_mutex);
@@ -189,13 +194,13 @@ static void queue_push(int type, int stream_id, int timestamp, const void *data,
 }
 
 static void *send_thread(void *arg) {
-    while (keepRunning && is_connected) {
+    while (keepRunning) {
         pthread_mutex_lock(&queue_mutex);
-        while (queue_head == NULL && keepRunning && is_connected) {
+        while (queue_head == NULL && keepRunning && !stopping) {
             pthread_cond_wait(&queue_cond, &queue_mutex);
         }
 
-        if (!keepRunning || !is_connected) {
+        if (!keepRunning || stopping) {
             pthread_mutex_unlock(&queue_mutex);
             break;
         }
@@ -207,10 +212,14 @@ static void *send_thread(void *arg) {
         queue_total_bytes -= pkt->len;
         pthread_mutex_unlock(&queue_mutex);
 
-        rtmp_send_packet(pkt->type, pkt->stream_id, pkt->data, pkt->len, pkt->timestamp);
+        int rc = rtmp_send_packet(pkt->type, pkt->stream_id, pkt->data, pkt->len, pkt->timestamp);
 
         free(pkt->data);
         free(pkt);
+        if (rc) {
+            stop_workers();
+            break;
+        }
     }
     return NULL;
 }
@@ -264,7 +273,7 @@ static int rtmp_publish(char *stream_key) {
 }
 
 static int rtmp_start_sequence(const char *url) {
-    char protocol[8], host[256], app[256], stream[256];
+    char host[256], app[256], stream[256];
     int port = RTMP_PORT;
 
     char *p = (char *)url;
@@ -282,7 +291,10 @@ static int rtmp_start_sequence(const char *url) {
     char *colon = strchr(host, ':');
     if (colon) {
         *colon = '\0';
-        port = atoi(colon + 1);
+        char *end;
+        long value = strtol(colon + 1, &end, 10);
+        if (*end || value < 1 || value > 65535) return -1;
+        port = value;
     }
 
     p = slash + 1;
@@ -293,6 +305,7 @@ static int rtmp_start_sequence(const char *url) {
     strncpy(app, p, app_len);
     app[app_len] = '\0';
 
+    if (!*host || !*app || !slash[1]) return -1;
     strcpy(stream, slash + 1);
 
     struct hostent *he = gethostbyname(curr_host);
@@ -300,6 +313,10 @@ static int rtmp_start_sequence(const char *url) {
 
     socket_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (socket_fd < 0) return -1;
+
+    struct timeval limit = {.tv_sec=5};
+    if (setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) ||
+        setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit))) return -1;
 
     struct sockaddr_in serv_addr;
     memset(&serv_addr, 0, sizeof(serv_addr));
@@ -331,81 +348,69 @@ static int rtmp_start_sequence(const char *url) {
 
 static void *recv_thread(void *arg) {
     uint8_t buffer[4096];
-    while (keepRunning && is_connected) {
+    while (keepRunning) {
         ssize_t r = recv(socket_fd, buffer, sizeof(buffer), 0);
         if (r <= 0) {
             if (r < 0 && errno == EINTR) continue;
-            HAL_DANGER("rtmp", "Lost connection (errno=%d)\n", errno);
+            if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+            stop_workers();
             break;
         }
     }
     return NULL;
 }
 
-/**
- * Initializes the RTMP connection
- * @param url The RTMP URL (e.g., "rtmp://host/app/stream")
- * @return EXIT_SUCCESS or EXIT_FAILURE
- */
-int rtmp_init(const char *url) {
-    if (is_connected) rtmp_close();
-
-    pthread_mutex_lock(&rtmp_mutex);
-    memset(&flv_state, 0, sizeof(flv_state));
-    seq_header_sent = false;
-    metadata_sent = false;
-    int ret = rtmp_start_sequence(url);
-    if (ret == 0) {
-        start_timestamp = millis();
-        is_connected = true;
-
-        if (pthread_create(&recvPid, NULL, recv_thread, NULL)) {
-            HAL_ERROR("rtmp", "Failed to create receiver thread\n");
-            is_connected = false;
-            close(socket_fd);
-            socket_fd = -1;
-            ret = EXIT_FAILURE;
-        } else if (pthread_create(&sndPid, NULL, send_thread, NULL)) {
-            HAL_ERROR("rtmp", "Failed to create sender thread\n");
-            is_connected = false;
-            pthread_join(recvPid, NULL);
-            close(socket_fd);
-            socket_fd = -1;
-            ret = EXIT_FAILURE;
-        } else {
-            strcpy(rtmp_url, url);
-            HAL_INFO("rtmp", "Connected to %s\n", url);
-            ret = EXIT_SUCCESS;
-        }
-    } else {
-        HAL_ERROR("rtmp", "Failed to connect to %s\n", url);
-        ret = EXIT_FAILURE;
-    }
-    pthread_mutex_unlock(&rtmp_mutex);
-    return ret;
-}
-
-/**
- * Closes the RTMP connection and cleans up resources
- */
-void rtmp_close(void) {
-    pthread_mutex_lock(&rtmp_mutex);
-
+/* Wake both workers before joining either of them. A peer can disconnect
+ * while the send queue is empty and the receiver is blocked in recv(). */
+static void stop_workers(void)
+{
     pthread_mutex_lock(&queue_mutex);
+    stopping = true;
     pthread_cond_broadcast(&queue_cond);
     pthread_mutex_unlock(&queue_mutex);
+    if (socket_fd >= 0) shutdown(socket_fd, SHUT_RDWR);
+}
 
-    if (socket_fd >= 0) {
-        shutdown(socket_fd, SHUT_RDWR);
-        close(socket_fd);
-        socket_fd = -1;
+int rtmp_init(const char *url)
+{
+    if (!url || strlen(url) >= 256) return EXIT_FAILURE;
+    if (is_connected) rtmp_close();
+    pthread_mutex_lock(&rtmp_mutex);
+    memset(&flv_state, 0, sizeof(flv_state));
+    seq_header_sent = metadata_sent = false;
+    stopping = false;
+    int rc = EXIT_FAILURE;
+    if (rtmp_start_sequence(url)) goto done;
+    start_timestamp = millis();
+    if (pthread_create(&recvPid, NULL, recv_thread, NULL)) goto done;
+    if (pthread_create(&sndPid, NULL, send_thread, NULL)) {
+        stop_workers();
+        pthread_join(recvPid, NULL);
+        goto done;
     }
+    is_connected = true;
+    rc = EXIT_SUCCESS;
+done:
+    if (rc) {
+        if (socket_fd >= 0) close(socket_fd);
+        socket_fd = -1;
+        HAL_DANGER("rtmp", "Cannot start publisher!\n");
+    } else HAL_INFO("rtmp", "Publisher started\n");
+    pthread_mutex_unlock(&rtmp_mutex);
+    return rc;
+}
+
+void rtmp_close(void)
+{
+    pthread_mutex_lock(&rtmp_mutex);
     if (is_connected) {
-        is_connected = false;
+        stop_workers();
         pthread_join(recvPid, NULL);
         pthread_join(sndPid, NULL);
+        close(socket_fd);
+        socket_fd = -1;
+        is_connected = false;
     }
-
     pthread_mutex_lock(&queue_mutex);
     while (queue_head) {
         RtmpPacket *pkt = queue_head;
@@ -417,9 +422,7 @@ void rtmp_close(void) {
     queue_count = 0;
     queue_total_bytes = 0;
     pthread_mutex_unlock(&queue_mutex);
-
     pthread_mutex_unlock(&rtmp_mutex);
-    HAL_INFO("rtmp", "RTMP has closed!\n");
 }
 
 /**
@@ -535,9 +538,11 @@ int rtmp_ingest_video(hal_vidpack *packet, int is_h265) {
 int rtmp_ingest_audio(void *data, int len) {
     if (!is_connected) return EXIT_FAILURE;
 
-    if (!seq_header_sent) return EXIT_SUCCESS;
-
     pthread_mutex_lock(&rtmp_mutex);
+    if (!seq_header_sent) {
+        pthread_mutex_unlock(&rtmp_mutex);
+        return EXIT_SUCCESS;
+    }
 
     if (flv_ingest_audio((char*)data, len) != BUF_OK) {
         pthread_mutex_unlock(&rtmp_mutex);
