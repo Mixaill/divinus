@@ -95,6 +95,8 @@
 		.actions .restart { margin-right: auto; }
 		.osd_body .actions { padding-bottom: 0; }
 		#preview { margin-bottom: 1em; }
+		#preview video, #preview img { display: block; width: 100%; max-height: 73vh; object-fit: contain; background: #101721; }
+		#live-message { margin-right: auto; }
 
 		.loading .panel:not(#live) .cont > :not(h2) { display: none; }
 		.loading .panel:not(#live) .cont::after { content: "Loading settings…"; }
@@ -325,17 +327,39 @@
 		}
 
 		function setSource(id, src) {
-			var frame = document.getElementById(id), ext = '.mp4';
-			if (frame.firstChild) frame.firstChild.src = "#";
-			if (src.indexOf(ext, src.length - ext.length) > -1)
-				frame.innerHTML = '<video id="player" width="100%" autoplay controls> \
-					<source src="' + src + '" type="video/mp4"> \
-					<p>Please update your browser to view this content.</p> \
-					</video>';
-			else if (src)
-				frame.innerHTML = '<img src="' + src + '" width="100%">';
-			else
-				while (frame.firstChild) frame.removeChild(frame.firstChild);
+			var frame = document.getElementById(id);
+			var message = document.getElementById('live-message');
+			var old = frame.firstElementChild;
+			if (old) {
+				old.onerror = old.onplaying = old.onload = null;
+				if (old.pause) old.pause();
+				old.removeAttribute('src');
+				if (old.load) old.load();
+				old.remove();
+			}
+			message.textContent = '';
+			if (!src) return;
+			var video = src === 'video.mp4';
+			var player = document.createElement(video ? 'video' : 'img');
+			player.id = 'player';
+			message.textContent = 'Connecting…';
+			player.onerror = function() {
+				message.textContent = video ? 'Video playback failed. Check browser codec support or try MJPEG.' :
+					'MJPEG preview unavailable. Check the camera settings.';
+			};
+			if (video) {
+				player.controls = true;
+				player.muted = player.autoplay = player.playsInline = true;
+				player.onplaying = function() { message.textContent = 'MP4 · Live'; };
+				player.onwaiting = function() { message.textContent = 'Buffering…'; };
+			} else {
+				player.alt = 'Live preview';
+				player.onload = function() {
+					message.textContent = 'MJPEG · ' + player.naturalWidth + ' × ' + player.naturalHeight;
+				};
+			}
+			frame.appendChild(player);
+			player.src = src;
 		}
 
 		function toggleRecord(btn) {
@@ -395,6 +419,8 @@
 		}
 
 		function updateMenu() {
+			if (location.hash != '#live' && document.getElementById('player'))
+				setSource('preview', '');
 			document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false');
 			var links = document.getElementById('navigation').getElementsByTagName('a');
 			for (var i = 0; i < links.length; i++) {
@@ -531,7 +557,9 @@
 					snapshot.className = 'gray';
 				}
 			});
-			apiRead('mjpeg');
+			apiRead('mjpeg', function(mjpeg) {
+				if (mjpeg.enable === false) document.getElementById('mjpeg-preview').disabled = true;
+			});
 			every5Sec();
 			apiRead('night');
 			apiRead('onvif');
@@ -587,10 +615,11 @@
 	<section class="panel" id="live">
 		<div class="c cont">
 			<h2 class="unl">Live</h2>
-			<div id="preview" width="100%"></div>
+			<div id="preview"></div>
+			<p id="live-message" role="status"></p>
 			<div class="actions">
 				<button type="button" class="btn primary" onclick="setSource('preview', 'video.mp4')">MP4</button>
-				<button type="button" class="btn" onclick="setSource('preview', 'mjpeg')">MJPEG</button>
+				<button type="button" class="btn" id="mjpeg-preview" onclick="setSource('preview', 'mjpeg')">MJPEG</button>
 				<button type="button" class="btn" onclick="setSource('preview', '')">Stop</button>
 				<a href="#status" class="btn">Close</a>
 			</div>
