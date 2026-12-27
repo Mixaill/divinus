@@ -142,8 +142,9 @@ int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char 
         rtcChainRtcpNackResponder(v.track, hevc ? 512 : 256) < 0 ||
         rtcChainPliHandler(v.track, hevc ? request_hevc_idr : request_idr) < 0 ||
         /* A 400 KiB IDR can overflow the UDP socket on a 100 Mbps link.
-         * Spread it over ~50 ms while allowing small pictures through. */
-        (hevc && rtcChainPacingHandler(v.track, 64000000, 3) < 0) ||
+         * Match the 100 Hz DV500 timer. A 100 kB batch fits a typical
+         * predicted picture without waiting for another timer tick. */
+        (hevc && rtcChainPacingHandler(v.track, 80000000, 10) < 0) ||
         rtcSetLocalDescription(v.pc, "offer") < 0)
         goto fail;
 
