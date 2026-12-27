@@ -186,6 +186,28 @@ void send_http_error(int fd, int code) {
     send_and_close(fd, buffer, len);
 }
 
+static bool start_stream(int fd, enum StreamType type, char *response, size_t len) {
+    pthread_mutex_lock(&client_fds_mutex);
+    unsigned slot = 0;
+    while (slot < HTTP_MAX_CLIENTS && client_fds[slot].sockFd >= 0) ++slot;
+    if (slot == HTTP_MAX_CLIENTS) {
+        pthread_mutex_unlock(&client_fds_mutex);
+        send_http_error(fd, 503);
+        return false;
+    }
+    if (send_to_fd(fd, response, len)) {
+        pthread_mutex_unlock(&client_fds_mutex);
+        close_socket_fd(fd);
+        return false;
+    }
+    client_fds[slot].type = type;
+    client_fds[slot].sockFd = fd;
+    client_fds[slot].mp4.header_sent = false;
+    client_fds[slot].nalCnt = 0;
+    pthread_mutex_unlock(&client_fds_mutex);
+    return true;
+}
+
 void send_h26x_to_client(char index, hal_vidstream *stream) {
     for (unsigned int i = 0; i < stream->count; ++i) {
         hal_vidpack *pack = &stream->pack[i];
@@ -951,15 +973,7 @@ void respond_request(http_request_t *req) {
             "Content-Type: audio/mpeg\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Connection: keep-alive\r\n\r\n");
-        send_to_fd(req->clntFd, response, respLen);
-        pthread_mutex_lock(&client_fds_mutex);
-        for (uint32_t i = 0; i < HTTP_MAX_CLIENTS; ++i)
-            if (client_fds[i].sockFd < 0) {
-                client_fds[i].sockFd = req->clntFd;
-                client_fds[i].type = STREAM_MP3;
-                break;
-            }
-        pthread_mutex_unlock(&client_fds_mutex);
+        start_stream(req->clntFd, STREAM_MP3, response, respLen);
         return;
     }
 
@@ -969,56 +983,30 @@ void respond_request(http_request_t *req) {
             "Content-Type: audio/pcm\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Connection: keep-alive\r\n\r\n");
-        send_to_fd(req->clntFd, response, respLen);
-        pthread_mutex_lock(&client_fds_mutex);
-        for (uint32_t i = 0; i < HTTP_MAX_CLIENTS; ++i)
-            if (client_fds[i].sockFd < 0) {
-                client_fds[i].sockFd = req->clntFd;
-                client_fds[i].type = STREAM_PCM;
-                break;
-            }
-        pthread_mutex_unlock(&client_fds_mutex);
+        start_stream(req->clntFd, STREAM_PCM, response, respLen);
         return;
     }
 
     if ((!app_config.mp4_codecH265 && EQUALS(req->uri, "/video.264")) ||
         (app_config.mp4_codecH265 && EQUALS(req->uri, "/video.265"))) {
-        request_idr();
         respLen = sprintf(response,
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: application/octet-stream\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Connection: keep-alive\r\n\r\n");
-        send_to_fd(req->clntFd, response, respLen);
-        pthread_mutex_lock(&client_fds_mutex);
-        for (uint32_t i = 0; i < HTTP_MAX_CLIENTS; ++i)
-            if (client_fds[i].sockFd < 0) {
-                client_fds[i].sockFd = req->clntFd;
-                client_fds[i].type = STREAM_H26X;
-                client_fds[i].nalCnt = 0;
-                break;
-            }
-        pthread_mutex_unlock(&client_fds_mutex);
+        if (start_stream(req->clntFd, STREAM_H26X, response, respLen))
+            request_idr();
         return;
     }
 
     if (app_config.mp4_enable && EQUALS(req->uri, "/video.mp4")) {
-        request_idr();
         respLen = sprintf(response,
             "HTTP/1.1 200 OK\r\n"
             "Content-Type: video/mp4\r\n"
             "Transfer-Encoding: chunked\r\n"
             "Connection: keep-alive\r\n\r\n");
-        send_to_fd(req->clntFd, response, respLen);
-        pthread_mutex_lock(&client_fds_mutex);
-        for (uint32_t i = 0; i < HTTP_MAX_CLIENTS; ++i)
-            if (client_fds[i].sockFd < 0) {
-                client_fds[i].sockFd = req->clntFd;
-                client_fds[i].type = STREAM_MP4;
-                client_fds[i].mp4.header_sent = false;
-                break;
-            }
-        pthread_mutex_unlock(&client_fds_mutex);
+        if (start_stream(req->clntFd, STREAM_MP4, response, respLen))
+            request_idr();
         return;
     }
 
@@ -1029,16 +1017,7 @@ void respond_request(http_request_t *req) {
             "Pragma: no-cache\r\n"
             "Connection: close\r\n"
             "Content-Type: multipart/x-mixed-replace; boundary=boundarydonotcross\r\n\r\n");
-        pthread_mutex_lock(&client_fds_mutex);
-        unsigned slot = 0;
-        while (slot < HTTP_MAX_CLIENTS && client_fds[slot].sockFd >= 0) ++slot;
-        if (slot < HTTP_MAX_CLIENTS && !send_to_fd(req->clntFd, response, respLen)) {
-            client_fds[slot].sockFd = req->clntFd;
-            client_fds[slot].type = STREAM_MJPEG;
-        } else {
-            close_socket_fd(req->clntFd);
-        }
-        pthread_mutex_unlock(&client_fds_mutex);
+        start_stream(req->clntFd, STREAM_MJPEG, response, respLen);
         return;
     }
 
