@@ -144,34 +144,6 @@ void region_fill_formatted(char* str) {
     strncpy(str, out, 80);
 }
 
-static inline int region_open_bitmap(char *path, FILE **file) {
-    unsigned short type;
-
-    if (!path)
-        HAL_ERROR("region", "Filename is empty!\n");
-    if (!(*file = fopen(path, "rb")))
-        HAL_ERROR("region", "Opening the bitmap failed!\n");
-    if (fread(&type, 1, sizeof(type), *file) != sizeof(type))
-        HAL_ERROR("region", "Reading the bitmap failed!\n");
-    if (type != 0x4d42)
-        HAL_ERROR("region", "Only bitmap files are currently supported!\n");
-
-    return EXIT_SUCCESS;
-}
-
-int region_parse_bitmap(FILE **file, bitmapfile *bmpFile, bitmapinfo *bmpInfo) {
-    if (fread(bmpFile, 1, sizeof(bitmapfile), *file) != sizeof(bitmapfile))
-        HAL_ERROR("region", "Extracting the bitmap file header failed!\n");
-    if (fread(bmpInfo, 1, sizeof(bitmapinfo), *file) != sizeof(bitmapinfo))
-        HAL_ERROR("region", "Extracting the bitmap info failed!\n");
-    if (bmpInfo->bitCount < 24)
-        HAL_ERROR("region", "Indexed or <3bpp bitmaps are not supported!\n");
-    if (bmpInfo->compression != 0 && !(bmpInfo->compression == 3 && (bmpInfo->bitCount == 16 || bmpInfo->bitCount == 32)))
-        HAL_ERROR("region", "Compressed modes are not supported!\n");
-
-    return EXIT_SUCCESS;
-}
-
 int region_prepare_image(char *path, hal_bitmap *bitmap) {
     FILE *file;
     unsigned char *bitmapdata = NULL, *bitmapout = NULL;
@@ -283,89 +255,85 @@ png_error:
     return EXIT_FAILURE;
 }
 
-int region_prepare_bitmap(char *path, hal_bitmap *bitmap) {
-    bitmapfile bmpFile;
-    bitmapinfo bmpInfo;
-    bitmapfields bmpFields;
-    static FILE *file;
-    void *buffer, *start;
-    unsigned int size;
-    unsigned short *dest;
-    unsigned char bpp, alpha, red, green, blue;
-    char pos;
+static unsigned bmp_component(unsigned value, unsigned mask)
+{
+    if (!mask) return 255; /* No explicit alpha channel. */
+    unsigned shift = __builtin_ctz(mask);
+    return (uint64_t)((value & mask) >> shift) * 255 / (mask >> shift);
+}
 
-    if (region_open_bitmap(path, &file))
-        return EXIT_FAILURE;
+int region_prepare_bitmap(char *path, hal_bitmap *bitmap)
+{
+    bitmapfile file_header;
+    bitmapinfo info;
+    unsigned short signature;
+    unsigned char *row = NULL;
+    unsigned short *pixels = NULL;
+    unsigned masks[4] = {0xff0000, 0xff00, 0xff, 0xff000000};
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return EXIT_FAILURE;
+    if (fread(&signature, sizeof(signature), 1, f) != 1 || signature != 0x4d42 ||
+        fread(&file_header, sizeof(file_header), 1, f) != 1 ||
+        fread(&info, sizeof(info), 1, f) != 1 ||
+        info.size < sizeof(info) || info.size > 124 || info.planes != 1 ||
+        file_header.offBits < 14 + info.size || file_header.offBits > INT_MAX ||
+        !info.width || info.width > 8192 || !info.height ||
+        info.height < -8192 || info.height > 8192 ||
+        (info.bitCount != 24 && info.bitCount != 32)) goto error;
 
-    if (region_parse_bitmap(&file, &bmpFile, &bmpInfo))
-        HAL_ERROR("region", "Bitmap file \"%s\" cannot be processed!\n", path);
-
-    if (bmpInfo.compression == 3 && fread(&bmpFields, 1, sizeof(bitmapfields), file) != sizeof(bitmapfields))
-        HAL_ERROR("region", "Extracting the bitmap fields failed!\n");
-
-    bpp = bmpInfo.bitCount / 8;
-    size = bmpInfo.width * abs(bmpInfo.height);
-
-    if (fseek(file, bmpFile.offBits, 0))
-        HAL_ERROR("region", "Navigating to the bitmap image data failed!\n");
-    if (!(buffer = malloc(size * bpp)))
-        HAL_ERROR("region", "Allocating the bitmap input memory failed!\n");
-
-    if (fread(buffer, 1, (unsigned int)(size * bpp), file) !=
-        (unsigned int)(size * bpp))
-        HAL_ERROR("region", "Reading the bitmap image data failed!\n");
-
-    if (bmpInfo.height >= 0) {
-        char *new  = malloc(size * bpp);
-        int stride = bmpInfo.width * bpp;
-        if (!new)
-            HAL_ERROR("region", "Allocating the flipped bitmap memory failed!\n");
-        for (int h = 0; h < bmpInfo.height; h++)
-            memcpy(new + (h * stride),
-                buffer + ((bmpInfo.height - 1) * stride) - (h * stride),
-                stride);
-        free(buffer);
-        buffer = new;
-    }
-
-    if (!(bitmap->data = malloc(size * 2)))
-        HAL_ERROR("region", "Allocating the destination buffer failed!\n");
-
-    start = buffer;
-    dest = bitmap->data;
-
-    if (bmpInfo.compression != 3) {
-        for (int i = 0; i < size; i++) {
-            if ((pos = bmpInfo.bitCount) == 24)
-                alpha = 0xFF;
-            else
-                alpha = (*((unsigned int*)start) >> (pos -= 8)) & 0xFF;
-            red = (*((unsigned int*)start) >> (pos -= 8)) & 0xFF;
-            green = (*((unsigned int*)start) >> (pos -= 8)) & 0xFF;
-            blue = (*((unsigned int*)start) >> (pos -= 8)) & 0xFF;
-            *dest = ((alpha & 0x80) << 8) | ((red & 0xF8) << 7) | ((green & 0xF8) << 2) | ((blue & 0xF8) >> 3);
-            start += bpp;
-            dest++;
+    unsigned w = info.width, h = abs(info.height);
+    if (w * h > 4096 * 2160) goto error;
+#ifdef DIVINUS_HISI_V5
+    if (w > app_config.mp4_width || h > app_config.mp4_height) goto error;
+#endif
+    if (info.compression == 3 && info.bitCount == 32) {
+        /* BITMAPINFOHEADER has three masks after the header. V3 and newer
+         * store four masks in the header, starting at the same offset. */
+        unsigned n = info.size >= 56 ? 4 : 3;
+        masks[3] = 0;
+        if (file_header.offBits < 54 + n * 4 || fread(masks, 4, n, f) != n) goto error;
+        unsigned used = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            unsigned m = masks[i];
+            if (i == 3 && !m) break;
+            if (!m || (m & used)) goto error;
+            used |= m;
+            m >>= __builtin_ctz(m);
+            if (m & (m + 1)) goto error;
         }
-    } else {
-        for (int i = 0; i < size; i++) {
-            alpha = (*((unsigned int*)start) & bmpFields.alphaMask) >> __builtin_ctz(bmpFields.alphaMask);
-            red = (*((unsigned int*)start) & bmpFields.redMask) >> __builtin_ctz(bmpFields.redMask);
-            green = (*((unsigned int*)start) & bmpFields.greenMask) >> __builtin_ctz(bmpFields.greenMask);
-            blue = (*((unsigned int*)start) & bmpFields.blueMask) >> __builtin_ctz(bmpFields.blueMask);
-            *dest = ((alpha & 0x80) << 8) | ((red & 0xF8) << 7) | ((green & 0xF8) << 2) | ((blue & 0xF8) >> 3);
-            start += bpp;
-            dest++;
+    } else if (info.compression) goto error;
+    if (info.bitCount == 24) masks[3] = 0;
+    unsigned bytes = info.bitCount / 8;
+    unsigned stride = (w * bytes + 3) & ~3u;
+    if (fseek(f, file_header.offBits, SEEK_SET)) goto error;
+    row = malloc(stride);
+    pixels = malloc(w * h * sizeof(*pixels));
+    if (!row || !pixels) goto error;
+    for (unsigned y = 0; y < h; ++y) {
+        if (fread(row, 1, stride, f) != stride) goto error;
+        unsigned short *out = pixels + (info.height < 0 ? y : h - 1 - y) * w;
+        for (unsigned x = 0; x < w; ++x) {
+            unsigned pixel = 0;
+            memcpy(&pixel, row + x * bytes, bytes);
+            unsigned r = bmp_component(pixel, masks[0]);
+            unsigned g = bmp_component(pixel, masks[1]);
+            unsigned b = bmp_component(pixel, masks[2]);
+            unsigned a = bmp_component(pixel, masks[3]);
+            out[x] = ((a & 0x80) << 8) | ((r & 0xf8) << 7) |
+                     ((g & 0xf8) << 2) | (b >> 3);
         }
     }
-    free(buffer);
-
-    fclose(file);
-
-    bitmap->dim.width = bmpInfo.width;
-    bitmap->dim.height = abs(bmpInfo.height);
-
+    free(row);
+    fclose(f);
+    bitmap->data = pixels;
+    bitmap->dim = (hal_dim){.width = w, .height = h};
     return EXIT_SUCCESS;
+
+error:
+    free(row);
+    free(pixels);
+    fclose(f);
+    return EXIT_FAILURE;
 }
 
 static int region_update(char id)

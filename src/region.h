@@ -33,7 +33,7 @@ typedef struct {
 } bitmapfile;
 
 typedef struct {
-    unsigned short size;
+    unsigned int size;
     unsigned int width;
     int height;
     unsigned short planes;
@@ -45,18 +45,6 @@ typedef struct {
     unsigned int clrUsed;
     unsigned int clrImportant;
 } bitmapinfo;
-
-typedef struct {
-    unsigned int redMask;
-    unsigned int greenMask;
-    unsigned int blueMask;
-    unsigned int alphaMask;
-    unsigned char clrSpace[4];
-    unsigned char csEndpoints[24];
-    unsigned int redGamma;
-    unsigned int greenGamma;
-    unsigned int blueGamma;
-} bitmapfields;
 
 typedef struct {
     double size;
