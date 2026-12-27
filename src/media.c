@@ -204,13 +204,9 @@ int save_video_stream(char index, hal_vidstream *stream) {
                 rtp_send_h26x(rtspHandle, stream, isH265);
 
             if (app_config.stream_enable) {
-                for (int i = 0; i < stream->count; i++) {
-                    udp_stream_send_nal(stream->pack[i].data + stream->pack[i].offset,
-                        stream->pack[i].length - stream->pack[i].offset,
-                        stream->pack[i].nalu[0].type == NalUnitType_CodedSliceIdr, isH265);
-
+                if (udpOn) udp_stream_send_frame(stream, isH265);
+                for (unsigned i = 0; i < stream->count; ++i)
                     rtmp_ingest_video(&stream->pack[i], isH265);
-                }
             }
             break;
         }
@@ -256,61 +252,24 @@ int save_video_stream(char index, hal_vidstream *stream) {
 }
 
 int media_start(void) {
-    int ret = EXIT_SUCCESS;
-
-    for (int i = 0; app_config.stream_dests[i] && *app_config.stream_dests[i]; i++) {
-        if (STARTS_WITH(app_config.stream_dests[i], "rtmp://")) {
+    for (unsigned i = 0; i < CONFIG_LIST_CAPACITY && *app_config.stream_dests[i]; i++) {
+        const char *url = app_config.stream_dests[i];
+        if (STARTS_WITH(url, "rtmp://")) {
             flv_set_config(app_config.mp4_width, app_config.mp4_height, app_config.mp4_fps,
                 app_config.audio_enable ? HAL_AUDCODEC_MP3 : HAL_AUDCODEC_UNSPEC,
                 app_config.audio_bitrate, 1, app_config.audio_srate);
-            rtmp_init(app_config.stream_dests[i]);
-            continue;
-        }
-
-        if (STARTS_WITH(app_config.stream_dests[i], "udp://")) {
-            char *endptr, *hostptr, *portptr, dst[16];
-            unsigned short port = 0;
-            long val;
-
-            if (portptr = strrchr(app_config.stream_dests[i], ':')) {
-                val = strtol(portptr + 1, &endptr, 10);
-                if (endptr != portptr + 1)
-                    port = (unsigned short)val;
-                else {
-                    if (portptr[2] != '/')
-                        HAL_DANGER("media", "Invalid UDP port: %s, going with defaults!\n",
-                            app_config.stream_dests[i]);
-                }
-            }
-
-            hostptr = &app_config.stream_dests[i][6];
-            if (portptr) {
-                size_t hostlen = portptr - hostptr;
-                if (hostlen > sizeof(dst) - 1) hostlen = sizeof(dst) - 1;
-                strncpy(dst, hostptr, hostlen);
-                dst[hostlen] = '\0';
-            } else {
-                strncpy(dst, hostptr, sizeof(dst) - 1);
-                dst[sizeof(dst) - 1] = '\0';
-            }
-
+            rtmp_init(url);
+        } else if (STARTS_WITH(url, "udp://")) {
             if (!udpOn) {
-                val = strtol(hostptr, &endptr, 10);
-                if (endptr != hostptr && val >= 224 && val <= 239) {
-                    if (udp_stream_init(app_config.stream_udp_srcport, dst))
-                        udpOn = 1;
-                    else return EXIT_FAILURE;
-                } else {
-                    if (udp_stream_init(app_config.stream_udp_srcport, NULL))
-                        udpOn = 1;
-                    else return EXIT_FAILURE;
-                }
+                if (udp_stream_init(app_config.stream_udp_srcport))
+                    HAL_ERROR("media", "Cannot open UDP sender!\n");
+                udpOn = 1;
             }
-
-            if (udp_stream_add_client(dst, port) != -1)
-                HAL_INFO("media", "Starting streaming to %s...\n", app_config.stream_dests[i]);
-        }
+            if (udp_stream_add_client(url) < 0)
+                HAL_ERROR("media", "Invalid UDP destination %u!\n", i);
+        } else HAL_ERROR("media", "Unsupported stream destination %u!\n", i);
     }
+    return EXIT_SUCCESS;
 }
 
 void media_stop(void) {

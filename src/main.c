@@ -109,8 +109,8 @@ int main(int argc, char *argv[]) {
         if (user) HAL_INFO("rtsp", "Authentication enabled!\n");
     }
 
-    if (app_config.stream_enable)
-        media_start();
+    if (app_config.stream_enable && media_start())
+        HAL_ERROR("media", "Cannot start configured stream output!\n");
 
     if (sdk_start())
         HAL_ERROR("hal", "Failed to start SDK!\n");
