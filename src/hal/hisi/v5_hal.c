@@ -119,7 +119,9 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         {"vi_chn", "ImgRect_Y", "20"},
     };
     if (!cfg->mp4_enable || cfg->mp4_mode >= HAL_VIDMODE_END || cfg->mp4_profile > 2 ||
-        cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
+        cfg->mp4_width < WIDTH / 15 || cfg->mp4_width > WIDTH ||
+        cfg->mp4_height < HEIGHT / 15 || cfg->mp4_height > HEIGHT ||
+        ((cfg->mp4_width | cfg->mp4_height) & 1) ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
         (cfg->audio_enable && cfg->audio_srate != 8000 && cfg->audio_srate != 16000 &&
@@ -137,7 +139,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         (!cfg->rtsp_enable && !cfg->web_port && !cfg->stream_enable &&
             !(cfg->record_enable && cfg->record_continuous)) ||
         (cfg->antiflicker && cfg->antiflicker != 50 && cfg->antiflicker != 60))
-        HAL_ERROR("v5", "Expected one 3840x2160 H.264 or H.265 stream at 25 or 30 fps\n");
+        HAL_ERROR("v5", "Unsupported DV500 stream or service configuration\n");
 
     FILE *file = fopen(cfg->sensor_config, "r");
     struct IniConfig ini = {0};
@@ -198,6 +200,13 @@ static int system_init(void)
         pools.max_pool_cnt = 2;
         pools.common_pool[1].blk_size = WIDTH * HEIGHT * 2;
         pools.common_pool[1].blk_cnt = 4;
+    }
+    if (app_config.mp4_width != WIDTH || app_config.mp4_height != HEIGHT) {
+        /* Retain the sensor-sized pool for on-demand JPEG capture. */
+        unsigned i = pools.max_pool_cnt++;
+        pools.common_pool[i].blk_size = ((app_config.mp4_width + 63) & ~63U) *
+                                       ((app_config.mp4_height + 15) & ~15U) * 3 / 2;
+        pools.common_pool[i].blk_cnt = 4;
     }
     if (app_config.mjpeg_enable && app_config.web_port) {
         unsigned i = pools.max_pool_cnt++;
@@ -377,7 +386,7 @@ static int output_init(const struct AppConfig *cfg)
     ot_vpss_grp_attr grp = { .max_width = WIDTH, .max_height = HEIGHT,
         .pixel_format = YUV, .dynamic_range = OT_DYNAMIC_RANGE_SDR8,
         .dei_mode = OT_VPSS_DEI_MODE_OFF, .frame_rate = {-1, -1} };
-    ot_vpss_chn_attr ch = { .width = WIDTH, .height = HEIGHT,
+    ot_vpss_chn_attr ch = { .width = cfg->mp4_width, .height = cfg->mp4_height,
         .mirror_en = cfg->mirror, .flip_en = cfg->flip,
         .chn_mode = OT_VPSS_CHN_MODE_USER, .pixel_format = YUV,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
@@ -397,11 +406,13 @@ static int output_init(const struct AppConfig *cfg)
 static int encoder_init(const struct AppConfig *cfg)
 {
     bool hevc = cfg->mp4_codecH265;
+    unsigned w = cfg->mp4_width, h = cfg->mp4_height;
     ot_venc_chn_attr attr = {
-        .venc_attr = { .type = hevc ? OT_PT_H265 : OT_PT_H264, .max_pic_width = WIDTH,
-            .max_pic_height = HEIGHT, .buf_size = WIDTH * HEIGHT,
+        .venc_attr = { .type = hevc ? OT_PT_H265 : OT_PT_H264,
+            .max_pic_width = w, .max_pic_height = h,
+            .buf_size = ((w + 63) & ~63U) * ((h + 15) & ~15U),
             .profile = hevc ? 0 : cfg->mp4_profile,
-            .pic_width = WIDTH, .pic_height = HEIGHT, .is_by_frame = TD_TRUE },
+            .pic_width = w, .pic_height = h, .is_by_frame = TD_TRUE },
         .rc_attr = v5_rate_config(cfg),
         .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
     };
@@ -623,8 +634,9 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         state.hls = true;
     }
     strcpy(sensor, "imx585");
-    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u %s %s %u kbps GOP %u sensor=%s lane=%u\n",
-        state.profile->bits, cfg->mp4_fps, cfg->mp4_codecH265 ? "H265" : "H264",
+    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB %ux%u@%u %s %s %u kbps GOP %u sensor=%s lane=%u\n",
+        state.profile->bits, cfg->mp4_width, cfg->mp4_height, cfg->mp4_fps,
+        cfg->mp4_codecH265 ? "H265" : "H264",
         v5_rate_name[cfg->mp4_mode], cfg->mp4_bitrate, cfg->mp4_gop,
         state.profile->object, state.profile->rate);
     pthread_mutex_lock(&encoder_lock);

@@ -1,4 +1,4 @@
-/* One fresh post-ISP frame from the same VPSS output as the HEVC stream.
+/* One fresh post-ISP frame. Reuse the main VPSS output at sensor resolution.
  * Return the video buffer before compression or socket I/O. */
 #ifdef DIVINUS_HISI_V5
 #include "v5_snapshot.h"
@@ -52,6 +52,19 @@ int v5_snapshot_copy(unsigned char *nv21, unsigned width, unsigned height)
         HAL_ERROR("v5", "Cannot read VPSS attributes\n");
     ot_vpss_chn_attr ch = saved;
     ch.depth = 1;
+    if (ch.width != width || ch.height != height || ch.frame_rate.dst_frame_rate > 0) {
+        /* Channel 0 is downscaled or rate limited. Avoid changing its geometry
+         * while bound to VENC. Channels 1 and 2 serve MJPEG and HLS. */
+        ch.width = width;
+        ch.height = height;
+        ch.frame_rate.src_frame_rate = ch.frame_rate.dst_frame_rate = -1;
+        if (ss_mpi_vpss_set_chn_attr(0, 3, &ch) || ss_mpi_vpss_enable_chn(0, 3))
+            HAL_ERROR("v5", "Cannot start full-resolution VPSS snapshot\n");
+        int rc = v5_copy_yuv(3, nv21, width, height);
+        if (ss_mpi_vpss_disable_chn(0, 3))
+            HAL_ERROR("v5", "Cannot stop VPSS snapshot\n");
+        return rc;
+    }
     if (ss_mpi_vpss_set_chn_attr(0, 0, &ch))
         HAL_ERROR("v5", "Cannot enable VPSS snapshot\n");
     int rc = v5_copy_yuv(0, nv21, width, height);
