@@ -106,7 +106,7 @@
 		.video-settings a[href^="javascript:"] { display: none; }
 		.video-settings #video-form { display: block; }
 		.video-settings #osd .cont > .actions, .video-settings #network .cont > .row,
-		.video-settings #network .cont > .actions { display: none; }
+		.video-settings #network .cont > .actions, .video-settings #system .cont > .row { display: none; }
 		.video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
 		#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
 		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
@@ -580,12 +580,12 @@
 			fields.bitrate.max = 100000;
 			fields.gop.min = 1;
 			fields.gop.max = 65536;
-			document.querySelectorAll(osdSlots ? '#system' : '#osd, #system').forEach(function(panel) {
-				panel.querySelectorAll('.row input, .row select, .row button, .cont > .actions button').forEach(function(el) { el.disabled = true; });
+			if (!osdSlots) {
 				var note = document.createElement('p');
-				note.textContent = 'The settings below are read only. Stream settings are available under Media.';
-				panel.querySelector('h2').insertAdjacentElement('afterend', note);
-			});
+				note.textContent = 'Overlays are disabled in this configuration.';
+				document.querySelector('#osd h2').insertAdjacentElement('afterend', note);
+			}
+			setupClock();
 
 			setupForm('video', 'settings', fields);
 			var exposure = document.getElementById('exposure-form');
@@ -593,6 +593,44 @@
 			var frequency = document.getElementById('isp_antiflicker');
 			exposure.querySelector('label').appendChild(frequency);
 			setupForm('exposure', 'isp', {antiflicker: frequency});
+		}
+
+		function setupClock() {
+			var fmt = document.getElementById('clock-format');
+			var ts = document.getElementById('clock-seconds');
+			var info = document.getElementById('clock-value');
+			var form = document.getElementById('clock-form');
+			var sync = document.getElementById('clock-sync');
+			function refresh(data) {
+				if (typeof data.ts != 'number') return;
+				form.hidden = false;
+				ts.value = data.ts;
+				info.textContent = 'Camera time at last read: ' + new Date(data.ts * 1000).toUTCString();
+			}
+			setupForm('clock', 'time', {fmt:fmt}, refresh);
+			function setClock(value) {
+				var status = document.getElementById('clock-status');
+				var buttons = document.querySelectorAll('#clock-controls button');
+				buttons.forEach(function(el) { el.disabled = true; });
+				var req = new XMLHttpRequest();
+				req.open(value ? 'POST' : 'GET', '/api/time');
+				if (value) req.setRequestHeader('X-Divinus', '1');
+				req.timeout = 8000;
+				req.responseType = 'json';
+				req.onloadend = function() {
+					buttons.forEach(function(el) { el.disabled = false; });
+					if (req.status == 200 && req.response) {
+						refresh(req.response);
+						status.textContent = value ? 'Clock set.' : 'Time refreshed.';
+					} else status.textContent = 'Could not confirm camera time.';
+				};
+				req.send(value ? 'action=apply&ts=' + value : null);
+			}
+			sync.onclick = function() { setClock(Math.floor(Date.now() / 1000)); };
+			document.getElementById('clock-read').onclick = function() { setClock(); };
+			document.getElementById('clock-set').onclick = function() {
+				if (ts.reportValidity() && +ts.value) setClock(Number(ts.value));
+			};
 		}
 
 		function setupServices() {
@@ -1503,6 +1541,31 @@
 	<section class="panel" id="system">
 		<div class="c cont">
 			<h2 class="unl">System</h2>
+			<form id="clock-form" hidden>
+				<div class="video-grid">
+					<fieldset disabled>
+						<legend>Camera clock</legend>
+						<p id="clock-value"></p>
+						<label>Unix time<input id="clock-seconds" type="number" min="0" max="4294967295" step="1" required></label>
+						<div class="actions" id="clock-controls">
+							<span id="clock-status" role="status"></span>
+							<button type="button" class="btn" id="clock-read">Refresh</button>
+							<button type="button" class="btn" id="clock-set">Set time</button>
+							<button type="button" class="btn primary" id="clock-sync">Sync with browser</button>
+						</div>
+					</fieldset>
+					<fieldset disabled>
+						<legend>OSD clock</legend>
+						<label>Time format<input id="clock-format" type="text" maxlength="61" required></label>
+						<p>Use %Y-%m-%d %H:%M:%S for a date and a 24-hour clock.</p>
+						<p id="clock-storage"></p>
+						<div class="actions">
+							<span id="clock-message" role="status"></span>
+							<button type="submit" class="btn primary" disabled>Save format</button>
+						</div>
+					</fieldset>
+				</div>
+			</form>
 			<fieldset id="restart-panel" hidden>
 				<legend>Restart Divinus</legend>
 				<p>Reload saved settings. This interrupts streams and clears temporary changes. Stop recording first.</p>
