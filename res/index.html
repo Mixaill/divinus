@@ -113,7 +113,7 @@
 		.video-grid label { display: grid; grid-template-columns: 1fr 40%; gap: 1em; align-items: center; }
 		.video-grid input, .video-grid select { margin: 0; width: 100%; min-width: 0; padding: .6em; }
 		#exposure-storage, #video-storage, #night-storage, #overlay-storage { color: #475569; margin: 1em 0; }
-		#exposure-message, #video-message, #night-message, #overlay-message { margin: 0 auto 0 0; }
+		#exposure-message, #video-message, #night-message, #overlay-message, #profile-message, #restart-message { margin: 0 auto 0 0; }
 		#exposure-message.error, #video-message.error, #night-message.error, #overlay-message.error { color: #b91c1c; }
 		#exposure-form button:disabled, #video-form button:disabled, #night-form button:disabled, #overlay-form button:disabled { opacity: .6; cursor: default; }
 
@@ -523,6 +523,7 @@
 					if (status.video_settings) {
 						setupVideoSettings(status.osd_slots);
 						setupRecording();
+						setupProfile();
 						if (status.osd_slots) setupOverlay(status.osd_slots);
 						if (status.night_settings) setupNightSettings();
 					}
@@ -578,9 +579,9 @@
 			fields.gop.min = 1;
 			fields.gop.max = 65536;
 			document.querySelectorAll(osdSlots ? '#network, #system' : '#network, #osd, #system').forEach(function(panel) {
-				panel.querySelectorAll('input, select, button').forEach(function(el) { el.disabled = true; });
+				panel.querySelectorAll('.row input, .row select, .row button, .cont > .actions button').forEach(function(el) { el.disabled = true; });
 				var note = document.createElement('p');
-				note.textContent = 'Read only on this camera. Video settings are available under Media.';
+				note.textContent = 'The settings below are read only. Stream settings are available under Media.';
 				panel.querySelector('h2').insertAdjacentElement('afterend', note);
 			});
 
@@ -590,6 +591,55 @@
 			var frequency = document.getElementById('isp_antiflicker');
 			exposure.querySelector('label').appendChild(frequency);
 			setupForm('exposure', 'isp', {antiflicker: frequency});
+		}
+
+		function setupProfile() {
+			var fields = {};
+			document.querySelectorAll('#profile-form [name]').forEach(function(input) {
+				fields[input.name] = input;
+			});
+			setupForm('profile', 'profile', fields, function(data) {
+				if (!data.sensor_fps) return;
+				document.getElementById('profile-panel').hidden = false;
+				fields.fps.max = fields.mfps.max = data.sensor_fps;
+				fields.audio.disabled = !data.audio_available;
+				document.getElementById('audio-unavailable').hidden = data.audio_available;
+				document.getElementById('restart-panel').hidden = !data.writable;
+			});
+			document.getElementById('restart-button').onclick = function() {
+				if (!confirm('Restart Divinus and disconnect all viewers?')) return;
+				var button = this, message = document.getElementById('restart-message');
+				button.disabled = true;
+				message.textContent = 'Restarting…';
+				function failure() {
+					message.textContent = 'Could not confirm restart. Check the camera and recording status.';
+					button.disabled = false;
+				}
+				var req = new XMLHttpRequest();
+				req.open('POST', '/api/restart');
+				req.timeout = 8000;
+				req.setRequestHeader('X-Divinus', '1');
+				req.responseType = 'json';
+				req.onloadend = function() {
+					if (req.status != 200 || !req.response || !req.response.restarting) return failure();
+					var attempts = 0;
+					function poll() {
+						var check = new XMLHttpRequest();
+						check.open('GET', '/api/profile');
+						check.timeout = 2500;
+						check.responseType = 'json';
+						check.onloadend = function() {
+							if (check.status == 200 && check.response && check.response.sensor_fps && !check.response.pending)
+								return location.reload();
+							if (++attempts < 15) setTimeout(poll, 1200);
+							else failure();
+						};
+						check.send();
+					}
+					setTimeout(poll, 2000);
+				};
+				req.send('action=restart');
+			};
 		}
 
 		function setupRecording() {
@@ -756,6 +806,7 @@
 							'Save keeps settings through a Divinus restart. Rebooting the camera clears them.' :
 							'Save writes these settings to the camera configuration.';
 						if (!ready) inform('Read only. HTTP authentication is required.', true);
+						else if (data.pending) inform('Saved for next start. Restart Divinus under System.');
 						else if (!data.saved) inform('Applied temporarily. Save to keep these settings.');
 						else if (action == 'save') inform(data.volatile ? 'Saved in RAM.' : 'Settings saved.');
 						else inform('Current settings match the saved configuration.');
@@ -766,9 +817,10 @@
 				else req.send(action ? payload : null);
 			}
 
-			form.oninput = function() { inform('Changes have not been applied.'); };
+			form.oninput = function() { inform('Unsaved changes.'); };
 			form.onsubmit = function(e) { e.preventDefault(); send('save'); };
-			document.getElementById(id + '-apply').onclick = function() { send('apply'); };
+			var apply = document.getElementById(id + '-apply');
+			if (apply) apply.onclick = function() { send('apply'); };
 			send('');
 		}
 
@@ -888,6 +940,53 @@
 					<button type="submit" class="btn primary" disabled>Save</button>
 				</div>
 			</form>
+			<details id="profile-panel" hidden>
+				<summary>Stream settings for the next start</summary>
+				<form id="profile-form">
+					<p>Save here, then restart Divinus under <a href="#system">System</a>. Restarting disconnects viewers.</p>
+					<div class="video-grid">
+						<fieldset disabled>
+							<legend>Main stream</legend>
+							<label>Codec<select name="codec"><option value="H265">H.265</option><option value="H264">H.264</option></select></label>
+							<label>H.264 profile<select name="profile"><option value="BP">Baseline</option><option value="MP">Main</option><option value="HP">High</option></select></label>
+							<label>Rate control<select name="mode"><option>CBR</option><option>VBR</option><option>QP</option><option>ABR</option><option>AVBR</option></select></label>
+							<label>Width<input name="width" type="number" min="256" max="3840" step="2" required></label>
+							<label>Height<input name="height" type="number" min="144" max="2160" step="2" required></label>
+							<label>Frames per second<input name="fps" type="number" min="1" max="30" required></label>
+						</fieldset>
+						<fieldset disabled>
+							<legend>Snapshot</legend>
+							<label>Enabled<select name="snapshot"><option value="true">Yes</option><option value="false">No</option></select></label>
+							<label>Width<input name="jw" type="number" min="160" max="3840" required></label>
+							<label>Height<input name="jh" type="number" min="120" max="2160" required></label>
+							<label>JPEG quality<input name="jq" type="number" min="1" max="99" required></label>
+						</fieldset>
+						<fieldset disabled>
+							<legend>MJPEG preview</legend>
+							<label>Enabled<select name="preview"><option value="true">Yes</option><option value="false">No</option></select></label>
+							<label>Width<input name="mw" type="number" min="256" max="3840" step="2" required></label>
+							<label>Height<input name="mh" type="number" min="144" max="2160" step="2" required></label>
+							<label>Frames per second<input name="mfps" type="number" min="1" max="30" required></label>
+							<label>Rate control<select name="mmode"><option>CBR</option><option>VBR</option><option>QP</option></select></label>
+							<label>Bitrate (kbps)<input name="mrate" type="number" min="32" max="100000" required></label>
+							<label>JPEG quality<input name="mq" type="number" min="1" max="99" required></label>
+						</fieldset>
+						<fieldset disabled>
+							<legend>Audio</legend>
+							<p id="audio-unavailable" hidden>Audio input is unavailable in this build.</p>
+							<label>Enabled<select name="audio"><option value="true">Yes</option><option value="false">No</option></select></label>
+							<label>Sample rate (Hz)<select name="rate"><option>8000</option><option>16000</option><option>24000</option><option>32000</option><option>48000</option></select></label>
+							<label>Gain (dB)<input name="gain" type="number" min="-60" max="30" required></label>
+							<label>MP3 bitrate (kbps)<input name="bitrate" type="number" min="32" max="320" required></label>
+						</fieldset>
+					</div>
+					<p id="profile-storage"></p>
+					<div class="actions">
+						<span id="profile-message" role="status"></span>
+						<button type="submit" class="btn primary" disabled>Save profile</button>
+					</div>
+				</form>
+			</details>
 			<fieldset id="record-panel" hidden>
 				<legend>Recordings</legend>
 				<div class="actions">
@@ -1340,6 +1439,14 @@
 	<section class="panel" id="system">
 		<div class="c cont">
 			<h2 class="unl">System</h2>
+			<fieldset id="restart-panel" hidden>
+				<legend>Restart Divinus</legend>
+				<p>Reload saved settings. This interrupts streams and clears temporary changes. Stop recording first.</p>
+				<div class="actions">
+					<span id="restart-message" role="status"></span>
+					<button type="button" class="btn" id="restart-button">Restart Divinus</button>
+				</div>
+			</fieldset>
 			<div class="row scrollx">
 				<div class="12 col box" id="generic-night">
 					<fieldset>
