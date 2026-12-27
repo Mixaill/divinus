@@ -40,8 +40,9 @@ action=save&bitrate=20000&gop=60&mirror=false&flip=false
 ```
 
 Use `action=apply` for a temporary change or `action=save` to apply and
-atomically replace the active YAML. The VBR ceiling accepts 32–100000 kbps
-and the GOP accepts 1–65536 frames, subject to driver support. Both flags
+atomically replace the active YAML. The bitrate accepts 32–100000 kbps
+and the GOP accepts 1–65536 frames, subject to driver support. In QP
+mode send the unchanged bitrate. Both flags
 accept `true` or `false`. A successful request returns the current values.
 Invalid forms return 400, missing credentials 401, and disallowed writes
 403. Driver and file errors return 500 with an error message. Generic
