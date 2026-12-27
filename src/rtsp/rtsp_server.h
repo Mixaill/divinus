@@ -20,6 +20,7 @@ extern "C" {
 
 /* __rtsp_obj_t is private. you will not see it */
 typedef struct __rtsp_obj_t *rtsp_handle;
+enum rtsp_start_header { RTSP_ANY_NAL, RTSP_HEVC_VPS, RTSP_AVC_SPS };
 
 /******************************************************************************
  *              LIBRARY FUNCTIONS
@@ -42,7 +43,7 @@ extern rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int pri
 extern void rtsp_configure_auth(rtsp_handle h, const char *user, const char *pass);
 
 rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int priority,
-    const char *user, const char *pass, unsigned int video_fps, int start_at_vps);
+    const char *user, const char *pass, unsigned int video_fps, int start_header);
 
 extern int rtsp_tick(rtsp_handle h);
 

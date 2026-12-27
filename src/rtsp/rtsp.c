@@ -367,7 +367,7 @@ static void __method_play(struct connection_item_t *p, rtsp_handle h)
 
     /* V5 emits the VPS before each IDR. An older P frame may already
        be queued when PLAY requests the new key frame. */
-    p->trans[0].wait_vps = h->start_at_vps;
+    p->trans[0].wait_header = h->start_header;
     p->con_state = __CON_S_PLAYING;
 
     request_idr();
@@ -947,7 +947,7 @@ rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
 }
 
 rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int priority,
-    const char *user, const char *pass, unsigned int video_fps, int start_at_vps)
+    const char *user, const char *pass, unsigned int video_fps, int start_header)
 {
     rtsp_handle       nh = NULL;
 
@@ -959,7 +959,7 @@ rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int
 
     rtsp_configure_auth(nh, user, pass);
     nh->video_fps = video_fps;
-    nh->start_at_vps = start_at_vps;
+    nh->start_header = start_header;
     nh->audioPt = 255;
     nh->max_con = max_con;
     nh->port = port;
