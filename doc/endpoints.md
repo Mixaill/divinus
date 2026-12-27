@@ -408,6 +408,28 @@ to stop receiving frames.
 
 **Response**: multipart/x-mixed-replace stream
 
+### `/api/webrtc`
+
+Available when `GET /api/status` advertises `webrtc: true`. Use same-origin
+authenticated POST with `X-Divinus: 1` and a plain text body under 4096 bytes.
+This is the signaling protocol used by the built-in Live page.
+
+1. Send `offer`. Store the opaque `X-Divinus-Session` response header and set
+   the response body as the remote SDP offer. It contains a single send-only
+   H.264 track and a local UDP candidate. The server allows two sessions
+   and expires incomplete handshakes after about 12 seconds.
+2. Create and apply a local answer. POST the original receive-only SDP
+   from `createAnswer()` before adding candidates. Include
+   `X-Divinus-Session` on this and subsequent requests. ICE discovers the
+   browser address from its connectivity checks. When available, the
+   `X-Divinus-RTP-Time` response header samples the camera PTS clock in
+   this track's 90 kHz timestamp space, modulo 2³².
+3. Close the peer and POST `stop` to free the session promptly.
+
+Successful requests return 200. Malformed payloads return 400, invalid or
+expired sessions 404, and capacity or offer failures 503. Do not log SDP or
+session headers. See [the preview settings](hi3519dv500.md#webrtc-preview).
+
 ### `/live.m3u8`
 
 Available when `GET /api/status` advertises `hls: true`. Returns a live
