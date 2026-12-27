@@ -59,7 +59,7 @@ struct AppConfig {
     bool rtsp_enable;
     bool rtsp_enable_auth;
     char rtsp_auth_user[32];
-    char rtsp_auth_pass[32];
+    char rtsp_auth_pass[33];
     int rtsp_port;
     char rtsp_audio_codec[8];   /* pcma (G.711A), pcmu (G.711U) or mp3 */
 

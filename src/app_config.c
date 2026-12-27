@@ -485,10 +485,12 @@ enum ConfigError app_config_parse(void) {
     }
     if (app_config.rtsp_enable) {
         parse_bool(&ini, "rtsp", "enable_auth", &app_config.rtsp_enable_auth);
-        parse_param_value(
-            &ini, "rtsp", "auth_user", app_config.rtsp_auth_user);
-        parse_param_value(
-            &ini, "rtsp", "auth_pass", app_config.rtsp_auth_pass);
+        err = parse_param_value_n(&ini, "rtsp", "auth_user",
+            app_config.rtsp_auth_user, sizeof(app_config.rtsp_auth_user));
+        if (app_config.rtsp_enable_auth && err != CONFIG_OK) goto RET_ERR;
+        err = parse_param_value_n(&ini, "rtsp", "auth_pass",
+            app_config.rtsp_auth_pass, sizeof(app_config.rtsp_auth_pass));
+        if (app_config.rtsp_enable_auth && err != CONFIG_OK) goto RET_ERR;
     }
 
     parse_bool(&ini, "stream", "enable", &app_config.stream_enable);

@@ -148,7 +148,7 @@ struct __rtsp_obj_t {
     int priority;
     char isAuthOn;
     char user[32];
-    char pass[32];
+    char pass[33];
 };
 
 struct sock_select_t {

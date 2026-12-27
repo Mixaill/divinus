@@ -76,17 +76,20 @@ int main(int argc, char *argv[]) {
     server_start();
 
     if (app_config.rtsp_enable) {
-        rtspHandle = rtsp_create(RTSP_MAXIMUM_CONNECTIONS, app_config.rtsp_port, 1);
+        const char *user = NULL, *pass = NULL;
+        if (app_config.rtsp_enable_auth) {
+            user = app_config.rtsp_auth_user;
+            pass = app_config.rtsp_auth_pass;
+            if (EMPTY(user) || EMPTY(pass))
+                HAL_ERROR("rtsp", "One or both credential fields have been left empty!\n");
+        }
+        rtspHandle = rtsp_create_configured(RTSP_MAXIMUM_CONNECTIONS,
+            app_config.rtsp_port, 1, user, pass);
+        if (!rtspHandle)
+            HAL_ERROR("rtsp", "Cannot start listener!\n");
         rtsp_latch_audio_codec();
         HAL_INFO("rtsp", "Started listening for clients...\n");
-        if (app_config.rtsp_enable_auth) {
-            if (EMPTY(app_config.rtsp_auth_user) || EMPTY(app_config.rtsp_auth_pass))
-                HAL_ERROR("rtsp", "One or both credential fields have been left empty!\n");
-            else {
-                rtsp_configure_auth(rtspHandle, app_config.rtsp_auth_user, app_config.rtsp_auth_pass);
-                HAL_INFO("rtsp", "Authentication enabled!\n");
-            }
-        }
+        if (user) HAL_INFO("rtsp", "Authentication enabled!\n");
     }
 
     if (app_config.stream_enable)

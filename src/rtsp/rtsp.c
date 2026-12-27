@@ -937,6 +937,12 @@ void rtsp_finish(rtsp_handle h)
 
 rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
 {
+    return rtsp_create_configured(max_con, port, priority, NULL, NULL);
+}
+
+rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int priority,
+    const char *user, const char *pass)
+{
     rtsp_handle       nh = NULL;
 
     ASSERT(max_con <= RTSP_MAXIMUM_CONNECTIONS,
@@ -945,6 +951,7 @@ rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
 
     TALLOC(nh, return NULL);
 
+    rtsp_configure_auth(nh, user, pass);
     nh->audioPt = 255;
     nh->max_con = max_con;
     nh->port = port;
