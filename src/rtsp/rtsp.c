@@ -246,11 +246,11 @@ static void __method_describe(struct connection_item_t *p, rtsp_handle h)
         snprintf(sdp, __RTSP_TCP_BUF_SIZE - 1,
                 "%sm=video 0 RTP/AVP 96\r\n"
                 "a=control:track=0\r\n"
-                "a=rtpmap:96 H264/90000\r\n"
+                "a=rtpmap:96 H264/90000\r\n%s"
                 "a=fmtp:96 profile-level-id=%s;"
                 " packetization-mode=1;"
                 " sprop-parameter-sets=%s,%s;%s",
-                baseRtp,
+                baseRtp, rate,
                 h->sprop_sps_b16->result,
                 h->sprop_sps_b64->result,
                 h->sprop_pps_b64->result,
@@ -259,10 +259,10 @@ static void __method_describe(struct connection_item_t *p, rtsp_handle h)
         snprintf(sdp, __RTSP_TCP_BUF_SIZE - 1,
                 "%sm=video 0 RTP/AVP 96\r\n"
                 "a=control:track=0\r\n"
-                "a=rtpmap:96 %s/90000\r\n"
+                "a=rtpmap:96 %s/90000\r\n%s"
                 "a=fmtp:96 packetization-mode=1;%s",
                 baseRtp,
-                h->isH265 ? "H265" : "H264",
+                h->isH265 ? "H265" : "H264", rate,
                 audioRtp);
     }
 
