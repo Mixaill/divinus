@@ -149,7 +149,7 @@ error:
 int send_to_client(int i, char *buf, ssize_t size) {
     if (send_to_fd(client_fds[i].sockFd, buf, size) < 0) {
         free_client(i);
-        return EXIT_FAILURE;
+        return -1;
     }
 
     return EXIT_SUCCESS;
