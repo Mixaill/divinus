@@ -22,6 +22,7 @@ struct BitBuf buf_aud;
 struct BitBuf buf_header;
 struct BitBuf buf_mdat;
 struct BitBuf buf_moof;
+static struct MoofPositions positions;
 
 enum BufError create_header(char is_h265) {
     if (buf_header.offset > 0)
@@ -130,7 +131,7 @@ enum BufError mp4_set_slice(const char *nal_data, const uint32_t nal_len,
 
     buf_moof.offset = 0;
     err = write_moof(
-        &buf_moof, 0, 0, 0, default_sample_size, samples_info,
+        &positions, &buf_moof, 0, 0, 0, default_sample_size, samples_info,
         1, samples_info + 1, 1);
     chk_err;
 
@@ -154,16 +155,16 @@ enum BufError mp4_ingest_audio(const char *data, const uint32_t len) {
 
 enum BufError mp4_set_state(struct Mp4State *state) {
     enum BufError err;
-    if (pos_sequence_number > 0)
+    if (positions.sequence_number > 0)
         err = put_u32_be_to_offset(
-            &buf_moof, pos_sequence_number, state->sequence_number);
-    chk_err if (pos_base_data_offset > 0) err = put_u64_be_to_offset(
-        &buf_moof, pos_base_data_offset, state->base_data_offset);
-    chk_err if (pos_audio_media_decode_time > 0) err = put_u64_be_to_offset(
-        &buf_moof, pos_audio_media_decode_time,
+            &buf_moof, positions.sequence_number, state->sequence_number);
+    chk_err if (positions.base_data_offset > 0) err = put_u64_be_to_offset(
+        &buf_moof, positions.base_data_offset, state->base_data_offset);
+    chk_err if (positions.audio_media_decode_time > 0) err = put_u64_be_to_offset(
+        &buf_moof, positions.audio_media_decode_time,
         state->base_media_decode_time);
-    chk_err if (pos_video_media_decode_time > 0) err = put_u64_be_to_offset(
-        &buf_moof, pos_video_media_decode_time,
+    chk_err if (positions.video_media_decode_time > 0) err = put_u64_be_to_offset(
+        &buf_moof, positions.video_media_decode_time,
         state->base_media_decode_time);
     chk_err state->sequence_number++;
     state->base_data_offset += buf_moof.offset + buf_mdat.offset;

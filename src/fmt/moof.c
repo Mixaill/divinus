@@ -1,28 +1,23 @@
 #include "moof.h"
 
-uint32_t pos_sequence_number = 0;
-uint32_t pos_base_data_offset = 0;
-uint32_t pos_audio_media_decode_time = 0;
-uint32_t pos_video_media_decode_time = 0;
-
 struct DataOffsetPos {
     bool data_offset_present;
     uint32_t offset;
 };
 
-enum BufError write_mfhd(struct BitBuf *ptr, const uint32_t sequence_number);
+enum BufError write_mfhd(struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number);
 enum BufError write_traf(
-    struct BitBuf *ptr, const uint32_t sequence_number,
+    struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number,
     const uint64_t base_data_offset, const uint64_t base_media_decode_time,
     const uint32_t default_sample_duration,
     const struct SampleInfo *samples_info, const uint32_t samples_info_len,
     struct DataOffsetPos *data_offset, char is_audio);
 enum BufError write_tfhd(
-    struct BitBuf *ptr, const uint32_t sequence_number,
+    struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number,
     const uint64_t base_data_offset, const uint32_t default_sample_size,
     const uint32_t default_sample_duration, char is_audio);
 enum BufError
-write_tfdt(struct BitBuf *ptr, const uint64_t base_media_decode_time, char is_audio);
+write_tfdt(struct MoofPositions *pos, struct BitBuf *ptr, const uint64_t base_media_decode_time, char is_audio);
 enum BufError write_trun(
     struct BitBuf *ptr, const struct SampleInfo *samples_info,
     const uint32_t samples_info_count, struct DataOffsetPos *data_offset, char is_audio);
@@ -50,7 +45,7 @@ write_mdat(struct BitBuf *ptr,
 }
 
 enum BufError write_moof(
-    struct BitBuf *ptr, const uint32_t sequence_number,
+    struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number,
     const uint64_t base_data_offset, const uint64_t base_media_decode_time,
     const uint32_t default_sample_duration, const struct SampleInfo *samples_vid,
     const uint32_t samples_vid_len, const struct SampleInfo *samples_aud,
@@ -58,24 +53,21 @@ enum BufError write_moof(
     enum BufError err;
     uint32_t start_atom = ptr->offset;
 
-    pos_sequence_number = 0;
-    pos_base_data_offset = 0;
-    pos_audio_media_decode_time = 0;
-    pos_video_media_decode_time = 0;
+    *pos = (struct MoofPositions){0};
 
     err = put_u32_be(ptr, 0);
     chk_err;
     err = put_str4(ptr, "moof");
     chk_err;
 
-    err = write_mfhd(ptr, sequence_number);
+    err = write_mfhd(pos, ptr, sequence_number);
     chk_err;
     struct DataOffsetPos vid_offset = {0};
     struct DataOffsetPos aud_offset = {0};
 
     if (samples_vid_len && samples_vid[0].size) {
         err = write_traf(
-            ptr, sequence_number, base_data_offset, base_media_decode_time,
+            pos, ptr, sequence_number, base_data_offset, base_media_decode_time,
             default_sample_duration, samples_vid, samples_vid_len,
             &vid_offset, 0);
         chk_err;
@@ -83,7 +75,7 @@ enum BufError write_moof(
 
     if (samples_aud_len && samples_aud[0].size) {
         err = write_traf(
-            ptr, sequence_number, base_data_offset, base_media_decode_time,
+            pos, ptr, sequence_number, base_data_offset, base_media_decode_time,
             default_sample_duration, samples_aud, samples_aud_len,
             &aud_offset, 1);
         chk_err;
@@ -111,7 +103,7 @@ enum BufError write_moof(
     return BUF_OK;
 }
 
-enum BufError write_mfhd(struct BitBuf *ptr, const uint32_t sequence_number) {
+enum BufError write_mfhd(struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number) {
     enum BufError err;
     uint32_t start_atom = ptr->offset;
     err = put_u32_be(ptr, 0);
@@ -129,7 +121,7 @@ enum BufError write_mfhd(struct BitBuf *ptr, const uint32_t sequence_number) {
 
     err = put_u8(ptr, 0);
     chk_err; // 3 flags
-    pos_sequence_number = ptr->offset;
+    pos->sequence_number = ptr->offset;
     err = put_u32_be(ptr, sequence_number);
     chk_err; // 4 sequence_number
     err = put_u32_be_to_offset(ptr, start_atom, ptr->offset - start_atom);
@@ -138,7 +130,7 @@ enum BufError write_mfhd(struct BitBuf *ptr, const uint32_t sequence_number) {
 }
 
 enum BufError write_traf(
-    struct BitBuf *ptr, const uint32_t sequence_number,
+    struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number,
     const uint64_t base_data_offset, const uint64_t base_media_decode_time,
     const uint32_t default_sample_duration,
     const struct SampleInfo *samples_info, const uint32_t samples_info_len,
@@ -151,10 +143,10 @@ enum BufError write_traf(
     chk_err;
 
     err = write_tfhd(
-        ptr, sequence_number, base_data_offset, samples_info[0].size,
+        pos, ptr, sequence_number, base_data_offset, samples_info[0].size,
         default_sample_duration, is_audio);
     chk_err;
-    err = write_tfdt(ptr, base_media_decode_time, is_audio);
+    err = write_tfdt(pos, ptr, base_media_decode_time, is_audio);
     chk_err;
     err = write_trun(ptr, samples_info, samples_info_len, data_offset, is_audio);
     chk_err;
@@ -164,7 +156,7 @@ enum BufError write_traf(
 }
 
 enum BufError write_tfhd(
-    struct BitBuf *ptr, const uint32_t sequence_number,
+    struct MoofPositions *pos, struct BitBuf *ptr, const uint32_t sequence_number,
     const uint64_t base_data_offset, const uint32_t default_sample_size,
     const uint32_t default_sample_duration, char is_audio) {
     enum BufError err;
@@ -216,7 +208,7 @@ enum BufError write_tfhd(
     err = put_u32_be(ptr, is_audio ? 2 : 1);
     chk_err; // 4 track_ID
     if (base_data_offset_present) {
-        pos_base_data_offset = ptr->offset;
+        pos->base_data_offset = ptr->offset;
         err = put_u64_be(ptr, base_data_offset);
         chk_err;
     }
@@ -241,7 +233,7 @@ enum BufError write_tfhd(
 }
 
 enum BufError
-write_tfdt(struct BitBuf *ptr, const uint64_t base_media_decode_time, char is_audio) {
+write_tfdt(struct MoofPositions *pos, struct BitBuf *ptr, const uint64_t base_media_decode_time, char is_audio) {
     enum BufError err;
     uint32_t start_atom = ptr->offset;
     err = put_u32_be(ptr, 0);
@@ -259,9 +251,9 @@ write_tfdt(struct BitBuf *ptr, const uint64_t base_media_decode_time, char is_au
     err = put_u8(ptr, 0);
     chk_err; // 3 flags
     if (is_audio)
-        pos_audio_media_decode_time = ptr->offset;
+        pos->audio_media_decode_time = ptr->offset;
     else
-        pos_video_media_decode_time = ptr->offset;
+        pos->video_media_decode_time = ptr->offset;
     err = put_u64_be(ptr, base_media_decode_time);
     chk_err; // 8 baseMediaDecodeTime
     err = put_u32_be_to_offset(ptr, start_atom, ptr->offset - start_atom);
