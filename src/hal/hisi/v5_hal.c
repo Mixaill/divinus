@@ -126,7 +126,9 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
             ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || cfg->mjpeg_fps > cfg->mp4_fps ||
             cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||
         (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
-        cfg->http_post_enable ||
+        (cfg->http_post_enable && (!cfg->jpeg_enable || !*cfg->http_post_host ||
+            cfg->http_post_url[0] != '/' || cfg->http_post_width > WIDTH ||
+            cfg->http_post_height > HEIGHT)) ||
         (cfg->night_mode_enable && (cfg->ir_cut_pin1 != 73 || cfg->ir_cut_pin2 != 72 ||
             cfg->ir_led_pin != 999 || cfg->ir_sensor_pin != 999 || cfg->adc_device[0])) ||
         cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
