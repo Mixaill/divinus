@@ -3,11 +3,6 @@
   <SOAP-ENV:Body>
     <tds:GetCapabilitiesResponse>
       <tds:Capabilities>
-        <tt:Analytics>
-          <tt:XAddr>http://%s:%d/onvif/analytics_service</tt:XAddr>
-          <tt:RuleSupport>false</tt:RuleSupport>
-          <tt:AnalyticsModuleSupport>false</tt:AnalyticsModuleSupport>
-        </tt:Analytics>
         <tt:Device>
           <tt:XAddr>http://%s:%d/onvif/device_service</tt:XAddr>
           <tt:Network>
@@ -17,8 +12,8 @@
             <tt:DynDNS>false</tt:DynDNS>
           </tt:Network>
           <tt:System>
-            <tt:DiscoveryResolve>true</tt:DiscoveryResolve>
-            <tt:DiscoveryBye>true</tt:DiscoveryBye>
+            <tt:DiscoveryResolve>false</tt:DiscoveryResolve>
+            <tt:DiscoveryBye>false</tt:DiscoveryBye>
             <tt:RemoteDiscovery>false</tt:RemoteDiscovery>
             <tt:SystemBackup>false</tt:SystemBackup>
             <tt:SystemLogging>false</tt:SystemLogging>
@@ -43,32 +38,20 @@
             <tt:SAMLToken>false</tt:SAMLToken>
             <tt:KerberosToken>false</tt:KerberosToken>
             <tt:UsernameToken>true</tt:UsernameToken>
-            <tt:HttpDigest>true</tt:HttpDigest>
+            <tt:HttpDigest>false</tt:HttpDigest>
           </tt:Security>
         </tt:Device>
-        <tt:Events>
-          <tt:XAddr>http://%s:%d/onvif/event_service</tt:XAddr>
-          <tt:WSSubscriptionPolicySupport>false</tt:WSSubscriptionPolicySupport>
-          <tt:WSPullPointSupport>false</tt:WSPullPointSupport>
-          <tt:WSPausableSubscriptionManagerInterfaceSupport>false</tt:WSPausableSubscriptionManagerInterfaceSupport>
-        </tt:Events>
-        <tt:Imaging>
-          <tt:XAddr>http://%s:%d/onvif/imaging_service</tt:XAddr>
-        </tt:Imaging>
         <tt:Media>
           <tt:XAddr>http://%s:%d/onvif/media_service</tt:XAddr>
           <tt:StreamingCapabilities>
             <tt:RTPMulticast>false</tt:RTPMulticast>
             <tt:RTP_TCP>false</tt:RTP_TCP>
-            <tt:RTP_RTSP_TCP>false</tt:RTP_RTSP_TCP>
+            <tt:RTP_RTSP_TCP>true</tt:RTP_RTSP_TCP>
           </tt:StreamingCapabilities>
           <tt:ProfileCapabilities>
-            <tt:MaximumNumberOfProfiles>2</tt:MaximumNumberOfProfiles>
+            <tt:MaximumNumberOfProfiles>%d</tt:MaximumNumberOfProfiles>
           </tt:ProfileCapabilities>
         </tt:Media>
-        <tt:PTZ>
-          <tt:XAddr>http://%s:%d/onvif/ptz_service</tt:XAddr>
-        </tt:PTZ>
       </tds:Capabilities>
     </tds:GetCapabilitiesResponse>
   </SOAP-ENV:Body>

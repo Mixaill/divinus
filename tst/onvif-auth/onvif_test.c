@@ -85,5 +85,16 @@ int main(void) {
     CHECK(!onvif_validate_soap_auth("<Body><GetProfiles/></Body>"));
     CHECK(!onvif_validate_soap_auth("<Header><Username>admin</Username></Header>"));
 
+    app_config.web_port = 80;
+    app_config.mp4_enable = true;
+    char xml[8192];
+    int len = sizeof(xml);
+    onvif_respond_capabilities(xml, &len);
+    CHECK(len > 0 && len < sizeof(xml));
+    CHECK(strstr(xml, "http://192.0.2.10:80/onvif/media_service"));
+    CHECK(!strstr(xml, "ptz_service") && !strstr(xml, "event_service"));
+    CHECK(strstr(xml, "MaximumNumberOfProfiles>1<"));
+    CHECK(strstr(xml, "RTP_RTSP_TCP>true<"));
+
     CHECK_DONE();
 }

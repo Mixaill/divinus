@@ -132,7 +132,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         (cfg->night_mode_enable && (cfg->ir_cut_pin1 != 73 || cfg->ir_cut_pin2 != 72 ||
             cfg->ir_led_pin != 999 || cfg->ir_sensor_pin != 999 || cfg->adc_device[0])) ||
         cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
-        cfg->antiflicker || cfg->onvif_enable)
+        cfg->antiflicker)
         HAL_ERROR("v5", "Expected one 3840x2160 H.265 VBR RTSP stream at 25 or 30 fps\n");
 
     FILE *file = fopen(cfg->sensor_config, "r");

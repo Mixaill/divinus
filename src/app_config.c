@@ -479,10 +479,12 @@ enum ConfigError app_config_parse(void) {
     parse_bool(&ini, "onvif", "enable", &app_config.onvif_enable);
     if (app_config.onvif_enable) {
         parse_bool(&ini, "onvif", "enable_auth", &app_config.onvif_enable_auth);
-        parse_param_value(
-            &ini, "onvif", "auth_user", app_config.onvif_auth_user);
-        parse_param_value(
-            &ini, "onvif", "auth_pass", app_config.onvif_auth_pass);
+        err = parse_param_value_n(&ini, "onvif", "auth_user",
+            app_config.onvif_auth_user, sizeof(app_config.onvif_auth_user));
+        if (app_config.onvif_enable_auth && err != CONFIG_OK) goto RET_ERR;
+        err = parse_param_value_n(&ini, "onvif", "auth_pass",
+            app_config.onvif_auth_pass, sizeof(app_config.onvif_auth_pass));
+        if (app_config.onvif_enable_auth && err != CONFIG_OK) goto RET_ERR;
     }
 
     parse_bool(&ini, "record", "enable", &app_config.record_enable);
@@ -683,6 +685,19 @@ enum ConfigError app_config_parse(void) {
             goto RET_ERR;
     }
 
+#ifdef DIVINUS_HISI_V5
+    /* Discovery starts before the pipeline. Reject inconsistent services
+     * before binding any listeners. */
+    if (app_config.onvif_enable && (!app_config.web_port || !app_config.jpeg_enable ||
+        !app_config.rtsp_enable || !app_config.rtsp_port ||
+        ((app_config.web_enable_auth || app_config.rtsp_enable_auth) &&
+            !app_config.onvif_enable_auth) ||
+        (app_config.onvif_enable_auth &&
+            (!*app_config.onvif_auth_user || !*app_config.onvif_auth_pass)))) {
+        err = CONFIG_PARAM_INVALID_FORMAT;
+        goto RET_ERR;
+    }
+#endif
     free(ini.str);
     return CONFIG_OK;
 RET_ERR:

@@ -30,23 +30,23 @@ pthread_t onvifPid = 0;
 int start_onvif(void) {
     pthread_attr_t thread_attr;
     pthread_attr_init(&thread_attr);
-    size_t stacksize;
-    pthread_attr_getstacksize(&thread_attr, &stacksize);
-    size_t new_stacksize = 16 * 1024;
-    if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
-        HAL_DANGER("onvif", "Can't set stack size %zu\n", new_stacksize);
-    pthread_create(&onvifPid, &thread_attr, (void *(*)(void *))onvif_thread, NULL);
-    if (pthread_attr_setstacksize(&thread_attr, stacksize))
-        HAL_DANGER("onvif", "Can't set stack size %zu\n", stacksize);
+    int rc = pthread_attr_setstacksize(&thread_attr, 64 * 1024);
+    if (!rc) rc = pthread_create(&onvifPid, &thread_attr, onvif_thread, NULL);
     pthread_attr_destroy(&thread_attr);
+    if (rc) {
+        onvifPid = 0;
+        HAL_ERROR("onvif", "Cannot start discovery: %s\n", strerror(rc));
+    }
+    return 0;
 }
 
 void stop_onvif(void) {
-    pthread_join(onvifPid, NULL);
+    if (onvifPid) pthread_join(onvifPid, NULL);
+    onvifPid = 0;
 }
 
-void *onvif_thread(void) {
-    struct ifaddrs *ifaddr, *ifa;
+void *onvif_thread(void *arg) {
+    (void)arg;
     char request[4096], response[4096];
     int servfd, reqLen;
     struct sockaddr_in servaddr, clntaddr;
@@ -68,6 +68,7 @@ void *onvif_thread(void) {
     };
 
     if (bind(servfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) == -1) {
+        close(servfd);
         HAL_DANGER("onvif", "Failed to bind socket!\n");
         return (void*)EXIT_FAILURE;
     }
@@ -116,7 +117,7 @@ void *onvif_thread(void) {
 
         request[reqLen] = '\0';
 #ifdef DEBUG_ONVIF
-        HAL_INFO("onvif", "Received message: %s\n", msgbuf);
+        HAL_INFO("onvif", "Received message: %s\n", request);
 #endif
 
         if (!CONTAINS(request, "http://schemas.xmlsoap.org/ws/2005/04/discovery/Probe"))
@@ -300,6 +301,15 @@ bool onvif_validate_soap_auth(const char *soap_data) {
     }
 }
 
+static bool jpeg_profile(void) {
+#ifdef DIVINUS_HISI_V5
+    /* MJPEG is only available as an HTTP multipart stream here. */
+    return false;
+#else
+    return app_config.mjpeg_enable;
+#endif
+}
+
 void onvif_respond_capabilities(char *response, int *respLen) {
     if (!response || !respLen) return;
 
@@ -312,12 +322,9 @@ void onvif_respond_capabilities(char *response, int *respLen) {
     network_address(address);
     *respLen += snprintf(response + headerLen, maxLen - headerLen,
         capabilitiesxml,
-        address, app_config.web_port,    // Analytics
         address, app_config.web_port,    // Device
-        address, app_config.web_port,    // Events
-        address, app_config.web_port,    // Imaging
         address, app_config.web_port,    // Media
-        address, app_config.web_port);   // PTZ
+        app_config.mp4_enable + jpeg_profile());
 }
 
 void onvif_respond_deviceinfo(char *response, int *respLen) {
@@ -336,7 +343,7 @@ void onvif_respond_deviceinfo(char *response, int *respLen) {
 void onvif_respond_mediaprofiles(char *response, int *respLen) {
     if (!response || !respLen) return;
 
-    char profile[4096];
+    char profile[4096] = {0};
     char profileCnt = 0;
     int profileLen = 0;
 
@@ -352,7 +359,7 @@ void onvif_respond_mediaprofiles(char *response, int *respLen) {
         profileCnt++;
     }
 
-    if (app_config.mjpeg_enable) {
+    if (jpeg_profile()) {
         profileLen += sprintf(&profile[profileLen], mediaprofilexml,
             "SubStream", "profile_2",
             profileCnt + 1, profileCnt + 1,
@@ -406,7 +413,11 @@ void onvif_respond_stream(char *response, int *respLen) {
     network_address(address);
 
     /* Without the RTSP credentials, for the same reason as the snapshot URI. */
+#ifdef DIVINUS_HISI_V5
+    snprintf(stream_url, sizeof(stream_url), "rtsp://%s:%d/stream=0",
+#else
     snprintf(stream_url, sizeof(stream_url), "rtsp://%s:%d/",
+#endif
         address, app_config.rtsp_port);
 
     int maxLen = *respLen;
