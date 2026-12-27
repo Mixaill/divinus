@@ -48,6 +48,29 @@ Invalid forms return 400, missing credentials 401, and disallowed writes
 403. Driver and file errors return 500 with an error message. Generic
 query-string writes and commands on this backend return 501.
 
+#### Hi3519DV500 startup and system controls
+
+These endpoints use the same authentication and POST header as
+`/api/settings`. A GET reads state. A successful Save updates the YAML.
+Use `pending` to distinguish a saved startup profile from the active
+stream reported by `/api/mp4`, `/api/jpeg` and `/api/mjpeg`.
+
+| Path | POST fields |
+|---|---|
+| `/api/profile` | `action=save`, `codec`, `profile`, `mode`, `width`, `height`, `fps`, `snapshot`, `jw`, `jh`, `jq`, `preview`, `mw`, `mh`, `mfps`, `mmode`, `mrate`, `mq`, `audio`, `rate`, `gain`, `bitrate` |
+| `/api/services` | `action=save`, `rtsp`, `port`, `audio_codec`, `onvif`, `mdns`, `rtsp_user`, `rtsp_pass`, `onvif_user`, `onvif_pass` |
+| `/api/restart` | `action=restart` reloads the process outside a recording session and disconnects all viewers |
+| `/api/time` | `action=apply&ts=...` sets Unix seconds, or `action=save&fmt=...` applies and persists a URL-encoded strftime format |
+
+Send complete forms. The j and m prefixes select JPEG and MJPEG dimensions
+and quality. `preview` enables MJPEG, `mrate` is its bitrate, and the final
+three fields control the sample rate, gain and MP3 bitrate of the audio
+input. Use `true` or `false` for enable flags. Consult [the board guide](hi3519dv500.md)
+for values and hardware requirements. To preserve an existing service
+account send `-` for both login fields. New usernames accept 1–31 ASCII
+letters, digits, dot, underscore or hyphen. The same alphabet applies to
+passwords of 12–32 characters for RTSP and 12–31 for ONVIF.
+
 #### `/api/cmd`
 
 Calls various integrated commands.
