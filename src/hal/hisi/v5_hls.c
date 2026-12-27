@@ -8,17 +8,17 @@
 #include "ss_mpi_venc.h"
 #include "ss_mpi_vpss.h"
 
-/* A second, on-demand AVC encoder keeps the main HEVC stream intact.
- * Publish five independent GOPs and retain the previous five for readers
- * that are still fetching a segment from an older playlist. */
-enum { WINDOW = 5, SLOTS = WINDOW * 2, MAX_BYTES = 2 * 1024 * 1024 };
+/* Allow a burst without reserving the worst case for every cached GOP.
+ * Publish up to five segments and retain older ones for slow readers. */
+enum { WINDOW = 5, SLOTS = WINDOW * 2, MAX_BYTES = 6 * 1024 * 1024,
+       CACHE_BYTES = 24 * 1024 * 1024 };
 static const ot_mpp_chn output = {OT_ID_VPSS, 0, 2};
 static const ot_mpp_chn encoder = {OT_ID_VENC, 0, 1};
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
 static bool scaled, created, receiving, bound, mirror, flip;
 static struct BitBuf init, segments[SLOTS];
-static unsigned sequence, available;
+static unsigned sequence, available, cached;
 static time_t expires;
 
 static time_t now(void)
@@ -100,7 +100,7 @@ static void stop(void)
         free(segments[i].buf);
         segments[i] = (struct BitBuf){0};
     }
-    available = 0;
+    available = cached = 0;
     expires = 0;
     pthread_cond_broadcast(&ready);
 }
@@ -134,8 +134,9 @@ static int append(struct mux *m, const unsigned char *buf, unsigned len, bool *i
             memcpy(m->pps, nal, m->pps_len = size);
         } else if (type == NalUnitType_CodedSliceNonIdr || type == NalUnitType_CodedSliceIdr) {
             if (type == NalUnitType_CodedSliceIdr) *idr = true;
-            if (size > MAX_BYTES - 4 || m->data.offset > MAX_BYTES - 4 - size ||
-                put_u32_be(&m->data, size) || put(&m->data, nal, size)) return -1;
+            if (size > MAX_BYTES - 4 || m->data.offset > MAX_BYTES - 4 - size)
+                return 1; /* Skip this GOP without discarding the playlist. */
+            if (put_u32_be(&m->data, size) || put(&m->data, nal, size)) return -1;
         }
     }
     return 0;
@@ -167,10 +168,16 @@ static int publish(struct mux *m)
             return -1;
         }
     }
-    struct BitBuf *slot = &segments[sequence++ % SLOTS];
-    free(slot->buf);
-    *slot = fragment;
-    if (available < SLOTS) ++available;
+    while (available && (available == SLOTS || cached + fragment.size > CACHE_BYTES)) {
+        struct BitBuf *old = &segments[(sequence - available) % SLOTS];
+        cached -= old->size;
+        free(old->buf);
+        *old = (struct BitBuf){0};
+        --available;
+    }
+    segments[sequence++ % SLOTS] = fragment;
+    cached += fragment.size;
+    ++available;
     pthread_cond_broadcast(&ready);
     pthread_mutex_unlock(&lock);
     m->ticks += 90000;
@@ -186,18 +193,24 @@ static int read_frame(struct mux *m)
     if (!status.cur_packs || status.cur_packs > 64) return -1;
     ot_venc_stream stream = {.pack = pack, .pack_cnt = status.cur_packs};
     CALL(ss_mpi_venc_get_stream(1, &stream, 500));
-    bool idr = false, valid = true;
+    bool idr = false;
+    int result = 0;
     unsigned start = m->data.offset;
     for (unsigned i = 0; i < stream.pack_cnt; i++) {
         const ot_venc_pack *p = &pack[i];
-        if (!p->addr || p->offset >= p->len ||
-            append(m, p->addr + p->offset, p->len - p->offset, &idr)) {
-            valid = false;
-            break;
-        }
+        result = !p->addr || p->offset >= p->len ? -1 :
+            append(m, p->addr + p->offset, p->len - p->offset, &idr);
+        if (result) break;
     }
     CALL(ss_mpi_venc_release_stream(1, &stream));
-    if (!valid || m->data.offset == start) return -1;
+    if (result > 0) {
+        HAL_WARNING("hls", "Skipping oversized GOP after %u frames (%u bytes)\n",
+                    m->frames, m->data.offset);
+        m->frames = m->data.offset = 0;
+        CALL(ss_mpi_venc_request_idr(1, TD_TRUE));
+        return 0;
+    }
+    if (result < 0 || m->data.offset == start) return -1;
     if (!m->frames && !idr) {
         m->data.offset = 0;
         return 0;
