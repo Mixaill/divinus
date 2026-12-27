@@ -1036,8 +1036,8 @@ void respond_request(http_request_t *req) {
                 long n = strtol(value, &end, 10);
                 long limit = EQUALS(key, "qfactor") ? 99 : SHRT_MAX;
 #ifdef DIVINUS_HISI_V5
-                if (EQUALS(key, "width")) limit = app_config.mp4_width;
-                if (EQUALS(key, "height")) limit = app_config.mp4_height;
+                if (EQUALS(key, "width")) limit = 3840;
+                if (EQUALS(key, "height")) limit = 2160;
 #endif
                 if (*end || n < 1 || n > limit) {
                     send_http_error(req->clntFd, 400);
