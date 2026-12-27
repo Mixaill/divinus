@@ -144,8 +144,7 @@ int main(int argc, char *argv[]) {
         sleep(1);
     }
 
-    if (app_config.record_enable && app_config.record_continuous)
-        record_stop();
+    if (app_config.record_enable) record_stop();
 
     if (app_config.http_post_enable)
         http_post_stop();

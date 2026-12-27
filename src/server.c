@@ -669,6 +669,38 @@ static int video_status(char *out, size_t size)
         v5_settings_saved() ? "true" : "false");
 }
 
+static int recording_status(char *out, size_t size)
+{
+    char path[6 * sizeof(app_config.record_path) + 1];
+    char name[6 * sizeof(app_config.record_filename) + 1];
+    char start[32] = "";
+    time_t when = record_start_time();
+    struct tm tm;
+    if (when && gmtime_r(&when, &tm))
+        strftime(start, sizeof(start), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    escape_json(path, app_config.record_path, sizeof(path));
+    escape_json(name, app_config.record_filename, sizeof(name));
+    return snprintf(out, size,
+        "\"enable\":%s,\"recording\":%s,\"start_time\":\"%s\",\"continuous\":%s,"
+        "\"path\":\"%s\",\"filename\":\"%s\",\"segment_duration\":%d,\"segment_size\":%d",
+        app_config.record_enable ? "true" : "false", record_active() ? "true" : "false",
+        start, app_config.record_continuous ? "true" : "false", path, name,
+        app_config.record_segment_duration, app_config.record_segment_size);
+}
+
+static enum v5_result recording_command(char *form)
+{
+    if (!app_config.record_enable || app_config.record_continuous || !keepRunning)
+        return V5_INVALID;
+    if (!strcmp(form, "action=stop")) {
+        record_stop();
+    } else if (!strcmp(form, "action=start")) {
+        if (!record_start()) return V5_DRIVER_ERROR;
+        request_idr();
+    } else return V5_INVALID;
+    return V5_OK;
+}
+
 static void camera_settings(http_request_t *req, int (*read_status)(char *, size_t),
                             enum v5_result (*write_form)(char *), int overlay)
 {
@@ -842,6 +874,10 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/record") && !req->query) {
+        camera_settings(req, recording_status, recording_command, -1);
+        return;
+    }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/settings") && !req->query) {
         camera_settings(req, video_status, v5_settings_write, -1);
         return;

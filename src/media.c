@@ -839,7 +839,7 @@ int sdk_start(void) {
     if (plat == HAL_PLATFORM_V5) {
         /* The DV500 HAL owns its only encoder. The HTTP muxer shares that
          * stream and must be configured before the VENC thread starts. */
-        if (app_config.web_port)
+        if (app_config.web_port || app_config.record_enable)
             mp4_set_config(app_config.mp4_width, app_config.mp4_height,
                 app_config.mp4_fps, HAL_AUDCODEC_UNSPEC, 0, 0, 0);
         return v5_start(&app_config, save_video_stream);

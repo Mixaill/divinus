@@ -489,10 +489,13 @@ enum ConfigError app_config_parse(void) {
 
     parse_bool(&ini, "record", "enable", &app_config.record_enable);
     parse_bool(&ini, "record", "continuous", &app_config.record_continuous);
-    parse_param_value(
-        &ini, "record", "path", app_config.record_path);
-    parse_param_value(
-        &ini, "record", "filename", app_config.record_filename);
+    err = parse_param_value_n(&ini, "record", "path",
+        app_config.record_path, sizeof(app_config.record_path));
+#ifdef DIVINUS_HISI_V5
+    if (app_config.record_enable && err != CONFIG_OK) goto RET_ERR;
+#endif
+    err = parse_param_value_n(&ini, "record", "filename",
+        app_config.record_filename, sizeof(app_config.record_filename));
     parse_int(&ini, "record", "segment_duration", 0, INT_MAX,
         &app_config.record_segment_duration);
     parse_int(&ini, "record", "segment_size", 0, INT_MAX,
