@@ -2,6 +2,7 @@
 #include "../../app_config.h"
 #include "v5_hal.h"
 #include "v5_profile.h"
+#include "v5_services.h"
 
 /* Configuration for the next process. Never change the live dimensions,
  * buffer sizes, clock rates or codec underneath a producer or muxer. */
@@ -64,6 +65,12 @@ static void init(void)
     initialized = true;
 }
 
+bool v5_jpeg_configured(void)
+{
+    init();
+    return saved[JPEG];
+}
+
 static bool audio_available(void)
 {
     return app_config.audio_enable ||
@@ -124,7 +131,7 @@ enum v5_result v5_profile_write(char *form)
     int fps = v5_sensor_fps();
     if (next[FPS] > fps || (next[MJPEG] && next[MFPS] > fps) ||
         ((next[WIDTH] | next[HEIGHT] | next[MW] | next[MH]) & 1) ||
-        (!next[JPEG] && (app_config.http_post_enable || app_config.onvif_enable)) ||
+        (!next[JPEG] && (app_config.http_post_enable || v5_onvif_configured())) ||
         (next[AUDIO] && !audio_available()) ||
         (next[RATE] != 8000 && next[RATE] != 16000 && next[RATE] != 24000 &&
          next[RATE] != 32000 && next[RATE] != 48000)) return V5_INVALID;

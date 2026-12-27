@@ -6,6 +6,7 @@
 #include "hal/hisi/v5_hls.h"
 #include "hal/hisi/v5_osd.h"
 #include "hal/hisi/v5_profile.h"
+#include "hal/hisi/v5_services.h"
 #endif
 
 #define HTTP_MAX_CLIENTS 50
@@ -751,7 +752,7 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
         else if (layout)
             rc = strlen(layout) > 512 || req->paysize > 1024 * 1024 ? V5_INVALID :
                 v5_osd_write(overlay, layout, req->payload, req->paysize);
-        else if (req->paysize > (overlay >= 0 || write_form == v5_profile_write ? 512 : 160) || memchr(req->payload, 0, req->paysize))
+        else if (req->paysize > (overlay >= 0 || write_form == v5_profile_write || write_form == v5_services_write ? 512 : 160) || memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
             rc = overlay >= 0 ? v5_osd_write(overlay, req->payload, NULL, 0) : write_form(req->payload);
@@ -909,6 +910,10 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/services") && !req->query) {
+        camera_settings(req, v5_services_status, v5_services_write, -1);
+        return;
+    }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/profile") && !req->query) {
         camera_settings(req, v5_profile_status, v5_profile_write, -1);
         return;
