@@ -430,6 +430,78 @@
 			}
 		}
 
+		async function playWebRTC(player, message) {
+			var pc, session, closed = false;
+			var timeout = setTimeout(fail, 10000);
+
+			function signal(body) {
+				var headers = { 'X-Divinus': '1', 'Content-Type': 'text/plain' };
+				if (session) headers['X-Divinus-Session'] = session;
+				return fetch('/api/webrtc', { method: 'POST', headers: headers, body: body,
+					cache: 'no-store', keepalive: body == 'stop' });
+			}
+			function release() {
+				closed = true;
+				clearTimeout(timeout);
+				window.removeEventListener('pagehide', release);
+				if (pc) {
+					pc.ontrack = pc.onconnectionstatechange = null;
+					pc.close();
+					pc = null;
+				}
+				player.srcObject = null;
+				if (session) {
+					signal('stop').catch(function() {});
+					session = null;
+				}
+			}
+			function fail() {
+				if (closed) return;
+				player.onwaiting = player.onplaying = player.onerror = null;
+				release();
+				message.textContent = 'WebRTC unavailable. Check the local network or try HLS.';
+			}
+
+			player.release = release;
+			player.onerror = fail;
+			player.addEventListener('playing', function() { clearTimeout(timeout); }, {once:true});
+			window.addEventListener('pagehide', release);
+			try {
+				pc = new RTCPeerConnection({iceServers: []});
+				pc.onconnectionstatechange = function() {
+					if (pc.connectionState == 'failed' || pc.connectionState == 'closed') fail();
+					else if (pc.connectionState == 'disconnected') {
+						clearTimeout(timeout);
+						timeout = setTimeout(fail, 5000);
+					} else if (pc.connectionState == 'connected' && player.videoWidth) clearTimeout(timeout);
+				};
+				pc.ontrack = function(event) {
+					event.track.onended = fail;
+					var receiver = event.receiver;
+					try {
+						if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+						else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
+					} catch (_) {}
+					player.srcObject = new MediaStream([event.track]);
+				};
+				var offer = await signal('offer');
+				if (!offer.ok) return fail();
+				session = offer.headers.get('X-Divinus-Session');
+				if (closed) return release();
+				if (!session) return fail();
+				var sdp = await offer.text();
+				if (closed) return;
+				await pc.setRemoteDescription({ type:'offer', sdp:sdp });
+				if (closed) return;
+				var answer = await pc.createAnswer();
+				if (!answer.sdp.includes('a=recvonly')) return fail();
+				if (closed) return;
+				await pc.setLocalDescription(answer);
+				// Send the original answer before local candidates are appended.
+				if (!closed && !(await signal(answer.sdp)).ok) fail();
+			} catch (_) { fail(); }
+		}
+
 		function setSource(id, src) {
 			var frame = document.getElementById(id);
 			var message = document.getElementById('live-message');
@@ -445,10 +517,11 @@
 			message.textContent = '';
 			if (!src) return;
 			var hls = src === 'live.m3u8';
-			var video = hls || src === 'video.mp4';
+			var rtc = src === 'webrtc';
+			var video = rtc || hls || src === 'video.mp4';
 			var player = document.createElement(video ? 'video' : 'img');
 			player.id = 'player';
-			message.textContent = 'Connecting…';
+			message.textContent = rtc ? 'Connecting WebRTC…' : 'Connecting…';
 			player.onerror = function() {
 				if (player.release) player.release();
 				message.textContent = video ? (src == 'video.mp4' && !document.getElementById('hls-preview').hidden ?
@@ -459,7 +532,7 @@
 				player.controls = true;
 				player.muted = player.autoplay = player.playsInline = true;
 				player.onplaying = function() {
-					message.textContent = (hls ? 'HLS' : 'MP4') + ' · ' + player.videoWidth + ' × ' + player.videoHeight;
+					message.textContent = (rtc ? 'WebRTC' : hls ? 'HLS' : 'MP4') + ' · ' + player.videoWidth + ' × ' + player.videoHeight;
 				};
 				player.onwaiting = function() { message.textContent = 'Buffering…'; };
 			} else {
@@ -469,7 +542,8 @@
 				};
 			}
 			frame.appendChild(player);
-			if (hls) playHls(player, message);
+			if (rtc) playWebRTC(player, message);
+			else if (hls) playHls(player, message);
 			else player.src = src;
 		}
 
@@ -521,6 +595,11 @@
 						document.getElementById('hls-preview').hidden = false;
 						document.getElementById('mp4-preview').classList.remove('primary');
 					}
+					if (status.webrtc && window.RTCPeerConnection) {
+						document.getElementById('rtc-preview').hidden = false;
+						document.getElementById('hls-preview').classList.remove('primary');
+						startLive();
+					}
 					if (status.video_settings) {
 						setupVideoSettings(status.osd_slots);
 						setupRecording();
@@ -541,7 +620,14 @@
 			});
 		}
 
+		function startLive() {
+			if (location.hash == '#live' && !document.getElementById('player') &&
+				!document.getElementById('rtc-preview').hidden)
+				setSource('preview', 'webrtc');
+		}
+
 		function updateMenu() {
+			startLive();
 			if (location.hash != '#live' && document.getElementById('player'))
 				setSource('preview', '');
 			document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false');
@@ -974,6 +1060,7 @@
 			<div id="preview"></div>
 			<p id="live-message" role="status"></p>
 			<div class="actions">
+				<button type="button" class="btn primary" id="rtc-preview" hidden onclick="setSource('preview', 'webrtc')">WebRTC</button>
 				<button type="button" class="btn primary" id="hls-preview" hidden onclick="setSource('preview', 'live.m3u8')">HLS</button>
 				<button type="button" class="btn primary" id="mp4-preview" onclick="setSource('preview', 'video.mp4')">MP4</button>
 				<button type="button" class="btn" id="mjpeg-preview" onclick="setSource('preview', 'mjpeg')">MJPEG</button>
