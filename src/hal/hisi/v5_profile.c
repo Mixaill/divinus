@@ -1,0 +1,136 @@
+#ifdef DIVINUS_HISI_V5
+#include "../../app_config.h"
+#include "v5_hal.h"
+#include "v5_profile.h"
+
+/* Configuration for the next process. Never change the live dimensions,
+ * buffer sizes, clock rates or codec underneath a producer or muxer. */
+enum {
+    CODEC, PROFILE, MODE, WIDTH, HEIGHT, FPS,
+    JPEG, JW, JH, JQ,
+    MJPEG, MW, MH, MFPS, MMODE, MRATE, MQ,
+    AUDIO, RATE, GAIN, BITRATE, COUNT
+};
+struct option {
+    const char *section, *name, *key;
+    int min, max;
+    const char *const *choices;
+};
+static const char *const codecs[] = {"H264","H265"};
+static const char *const profiles[] = {"BP","MP","HP"};
+static const char *const modes[] = {"CBR","VBR","QP","ABR","AVBR"};
+static const char *const boolean[] = {"false","true"};
+static const struct option options[] = {
+    {"mp4","codec","codec",0,1,codecs},
+    {"mp4","profile","profile",0,2,profiles},
+    {"mp4","mode","mode",0,4,modes},
+    {"mp4","width","width",256,3840,NULL},
+    {"mp4","height","height",144,2160,NULL},
+    {"mp4","fps","fps",1,30,NULL},
+    {"jpeg","snapshot","enable",0,1,boolean},
+    {"jpeg","jw","width",160,3840,NULL},
+    {"jpeg","jh","height",120,2160,NULL},
+    {"jpeg","jq","qfactor",1,99,NULL},
+    {"mjpeg","preview","enable",0,1,boolean},
+    {"mjpeg","mw","width",256,3840,NULL},
+    {"mjpeg","mh","height",144,2160,NULL},
+    {"mjpeg","mfps","fps",1,30,NULL},
+    {"mjpeg","mmode","mode",0,2,modes},
+    {"mjpeg","mrate","bitrate",32,100000,NULL},
+    {"mjpeg","mq","qfactor",1,99,NULL},
+    {"audio","audio","enable",0,1,boolean},
+    {"audio","rate","srate",8000,48000,NULL},
+    {"audio","gain","gain",-60,30,NULL},
+    {"audio","bitrate","bitrate",32,320,NULL}
+};
+_Static_assert(sizeof(options) / sizeof(*options) == COUNT, "incomplete startup form");
+static int active[COUNT], saved[COUNT];
+static bool initialized;
+
+static void init(void)
+{
+    if (initialized) return;
+    const struct AppConfig *c = &app_config;
+    int values[] = {
+        c->mp4_codecH265, c->mp4_profile, c->mp4_mode, c->mp4_width, c->mp4_height, c->mp4_fps,
+        c->jpeg_enable, c->jpeg_width ?: 3840, c->jpeg_height ?: 2160, c->jpeg_qfactor ?: 90,
+        c->mjpeg_enable, c->mjpeg_width, c->mjpeg_height, c->mjpeg_fps, c->mjpeg_mode,
+        c->mjpeg_bitrate, c->mjpeg_qfactor,
+        c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_bitrate
+    };
+    _Static_assert(sizeof(values) == sizeof(saved), "startup values");
+    memcpy(active, values, sizeof(active));
+    memcpy(saved, values, sizeof(saved));
+    initialized = true;
+}
+
+static bool audio_available(void)
+{
+    return app_config.audio_enable ||
+        (!access("/usr/lib/libss_mpi_audio.so", R_OK) && !access("/dev/acodec", R_OK | W_OK));
+}
+
+int v5_profile_status(char *out, size_t size)
+{
+    init();
+    size_t used = 0;
+    for (unsigned i = 0; i < COUNT; ++i) {
+        const struct option *o = &options[i];
+        int n = o->choices ?
+            snprintf(out + used, size - used, "\"%s\":\"%s\",", o->name, o->choices[saved[i]]) :
+            snprintf(out + used, size - used, "\"%s\":%d,", o->name, saved[i]);
+        if (n < 0 || (size_t)n >= size - used) return -1;
+        used += n;
+    }
+    int n = snprintf(out + used, size - used,
+        "\"saved\":true,\"pending\":%s,\"sensor_fps\":%u,\"audio_available\":%s",
+        memcmp(active, saved, sizeof(active)) ? "true" : "false", v5_sensor_fps(),
+        audio_available() ? "true" : "false");
+    return n < 0 ? -1 : (int)used + n;
+}
+
+static bool parse(const struct option *o, const char *value, int *out)
+{
+    if (o->choices) {
+        for (int i = 0; i <= o->max; ++i)
+            if (!strcmp(o->choices[i], value)) {
+                *out = i;
+                return true;
+            }
+        return false;
+    }
+    bool negative = value[0] == '-';
+    unsigned n;
+    if (negative && o->min >= 0) return false;
+    if (!v5_number(value + negative, negative ? 1 : 0, negative ? -o->min : o->max, &n))
+        return false;
+    *out = negative ? -(int)n : (int)n;
+    return *out >= o->min && *out <= o->max;
+}
+
+enum v5_result v5_profile_write(char *form)
+{
+    init();
+    struct v5_field fields[COUNT];
+    int next[COUNT];
+    bool save = false;
+    for (unsigned i = 0; i < COUNT; ++i)
+        fields[i] = (struct v5_field){options[i].section, options[i].name, NULL};
+    if (!v5_parse_form(form, fields, COUNT, &save) || !save) return V5_INVALID;
+    for (unsigned i = 0; i < COUNT; ++i) {
+        if (!parse(&options[i], fields[i].value, &next[i])) return V5_INVALID;
+        fields[i].key = options[i].key;
+    }
+    int fps = v5_sensor_fps();
+    if (next[FPS] > fps || (next[MJPEG] && next[MFPS] > fps) ||
+        ((next[WIDTH] | next[HEIGHT] | next[MW] | next[MH]) & 1) ||
+        (!next[JPEG] && (app_config.http_post_enable || app_config.onvif_enable)) ||
+        (next[AUDIO] && !audio_available()) ||
+        (next[RATE] != 8000 && next[RATE] != 16000 && next[RATE] != 24000 &&
+         next[RATE] != 32000 && next[RATE] != 48000)) return V5_INVALID;
+
+    enum v5_result rc = v5_save_options(fields, COUNT);
+    if (rc == V5_OK) memcpy(saved, next, sizeof(saved));
+    return rc;
+}
+#endif
