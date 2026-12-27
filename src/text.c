@@ -71,12 +71,17 @@ void text_copy_rendered(SFT_Image *dest, const SFT_Image *source, int x0, int y0
     unsigned int maskg = (color & 0x3E0) >> 5;
     unsigned int maskb = color & 0x1F;
 
-    unsigned short *d = dest->pixels;
-    unsigned char *s = source->pixels;
-    d += x0 + y0 * dest->width;
-
-    for (int y = 0; y < source->height; y++) {
-        for (int x = 0; x < source->width; x++) {
+    /* Bearings, kerning and outline offsets can put part of a glyph
+     * outside the canvas. Clip before computing either row address. */
+    int left = MAX(0, -x0), top = MAX(0, -y0);
+    int right = MIN(source->width, dest->width - x0);
+    int bottom = MIN(source->height, dest->height - y0);
+    if (left >= right || top >= bottom) return;
+    for (int y = top; y < bottom; y++) {
+        unsigned short *d = (unsigned short *)dest->pixels +
+            (y + y0) * dest->width + (x0 + left);
+        unsigned char *s = (unsigned char *)source->pixels + y * source->width + left;
+        for (int x = 0; x < right - left; x++) {
             unsigned int a = s[x];
             if (a == 0) continue;
             unsigned int inv_a = 255 - a;
@@ -89,8 +94,6 @@ void text_copy_rendered(SFT_Image *dest, const SFT_Image *source, int x0, int y0
             b = (b + 1 + (b >> 8)) >> 8;
             d[x] = (1 << 15) | (r << 10) | (g << 5) | b;
         }
-        d += dest->width;
-        s += source->width;
     }
 }
 
@@ -130,11 +133,12 @@ int text_load_glyph(const SFT *sft, SFT_UChar codepoint, SFT_Glyph *glyph, SFT_G
 
 void text_new_rendered(SFT_Image *image, int width, int height, int color)
 {
-    size_t size = (size_t)(width * height * 2);
+    size_t size = (size_t)width * height * 2;
     void *pixels = malloc(size);
     image->pixels = pixels;
     image->width = width;
     image->height = height;
+    if (!pixels) return;
     if (color == 0)
         memset(pixels, 0, size);
     else for (int i = 0; i < size / 2; i++)
@@ -162,7 +166,7 @@ void text_dim_rendered(double *margin, double *height, double *width, const char
         SFT_UChar cp = (SFT_UChar)cps[k];
         SFT_Glyph gid;
         SFT_GMetrics mtx;
-        text_load_glyph(&sft, cp, &gid, &mtx);
+        if (text_load_glyph(&sft, cp, &gid, &mtx)) continue;
         if (lwidth == 0 && mtx.leftSideBearing < 0 && *margin < -mtx.leftSideBearing)
             *margin -= mtx.leftSideBearing;
         lwidth += MAX(mtx.advanceWidth, mtx.minWidth);
@@ -174,11 +178,14 @@ void text_dim_rendered(double *margin, double *height, double *width, const char
 hal_bitmap text_create_rendered(const char *font, double size, const char *text,
     int color, int outline, double thick)
 {
-    text_load_font(&sft, font, size, &lmtx);
+    if (text_load_font(&sft, font, size, &lmtx)) return (hal_bitmap){0};
 
     double margin, height, width;
     text_dim_rendered(&margin, &height, &width, text);
+    if (!(width > 0 && width <= 65532 && height > 0 && height <= 65535))
+        return (hal_bitmap){0};
     text_new_rendered(&canvas, (CEILING(width) + 3) & ~3, CEILING(height), 0);
+    if (!canvas.pixels) return (hal_bitmap){0};
 
     unsigned cps[strlen(text) + 1];
     int n = utf8_to_utf32(text, cps, strlen(text) + 1);
@@ -200,10 +207,14 @@ hal_bitmap text_create_rendered(const char *font, double size, const char *text,
         SFT_UChar cp = (SFT_UChar)cps[k];
         SFT_Glyph gid;
         SFT_GMetrics mtx;
-        SFT_Kerning kerning;
-        text_load_glyph(&sft, cp, &gid, &mtx);
+        SFT_Kerning kerning = {0};
+        if (text_load_glyph(&sft, cp, &gid, &mtx)) continue;
         text_new_rendered(&image, mtx.minWidth, mtx.minHeight, 0);
-        sft_render(&sft, gid, image);
+        if (!image.pixels && mtx.minWidth && mtx.minHeight) {
+            free(canvas.pixels);
+            return (hal_bitmap){0};
+        }
+        if (mtx.minWidth && mtx.minHeight) sft_render(&sft, gid, image);
         sft_kerning(&sft, ogid, gid, &kerning);
 
         if (thick <= 0) goto noOutline;
