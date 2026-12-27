@@ -1,6 +1,7 @@
 #ifdef DIVINUS_HISI_V5
 #include "../../app_config.h"
 #include "v5_hal.h"
+#include "../../lib/shine/layer3.h"
 #include "v5_profile.h"
 #include "v5_services.h"
 
@@ -76,7 +77,7 @@ static void init(void)
         c->jpeg_enable, c->jpeg_width ?: 3840, c->jpeg_height ?: 2160, c->jpeg_qfactor ?: 90,
         c->mjpeg_enable, c->mjpeg_width, c->mjpeg_height, c->mjpeg_fps, c->mjpeg_mode,
         c->mjpeg_bitrate, c->mjpeg_qfactor,
-        c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_bitrate
+        c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_srate ? c->audio_bitrate : 32
     };
     _Static_assert(sizeof(values) == sizeof(saved), "startup values");
     /* app_config_parse skips the details of disabled outputs. Read their
@@ -99,6 +100,8 @@ static void init(void)
             free(ini.str);
         }
     }
+    if (!values[AUDIO] && shine_check_config(values[RATE], values[BITRATE]) < 0)
+        values[BITRATE] = 32;
     memcpy(active, values, sizeof(active));
     memcpy(saved, values, sizeof(saved));
     initialized = true;
@@ -153,6 +156,7 @@ enum v5_result v5_profile_write(char *form)
         ((next[WIDTH] | next[HEIGHT] | next[MW] | next[MH]) & 1) ||
         (!next[JPEG] && (app_config.http_post_enable || v5_onvif_configured())) ||
         (next[AUDIO] && !audio_available()) ||
+        shine_check_config(next[RATE], next[BITRATE]) < 0 ||
         (next[RATE] != 8000 && next[RATE] != 16000 && next[RATE] != 24000 &&
          next[RATE] != 32000 && next[RATE] != 48000)) return V5_INVALID;
 

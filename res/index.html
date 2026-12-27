@@ -668,8 +668,17 @@
 			document.querySelectorAll('#profile-form [name]').forEach(function(input) {
 				fields[input.name] = input;
 			});
+			function bitrates(rate, current) {
+				var rates = rate >= 32000 ? [32,40,48,56,64,80,96,112,128,160,192,224,256,320] :
+					rate >= 16000 ? [32,40,48,56,64,80,96,112,128,144,160] : [32,40,48,56,64];
+				fields.bitrate.options.length = 0;
+				rates.forEach(function(value) { fields.bitrate.add(new Option(value, value)); });
+				fields.bitrate.value = rates.includes(+current) ? current : 32;
+			}
+			fields.rate.onchange = function() { bitrates(+fields.rate.value, fields.bitrate.value); };
 			setupForm('profile', 'profile', fields, function(data) {
 				if (!data.sensor_fps) return;
+				bitrates(+data.rate, data.bitrate);
 				document.getElementById('profile-panel').hidden = false;
 				fields.fps.max = fields.mfps.max = data.sensor_fps;
 				fields.audio.disabled = !data.audio_available;
@@ -1049,7 +1058,7 @@
 							<label>Enabled<select name="audio"><option value="true">Yes</option><option value="false">No</option></select></label>
 							<label>Sample rate (Hz)<select name="rate"><option>8000</option><option>16000</option><option>24000</option><option>32000</option><option>48000</option></select></label>
 							<label>Gain (dB)<input name="gain" type="number" min="-60" max="30" required></label>
-							<label>MP3 bitrate (kbps)<input name="bitrate" type="number" min="32" max="320" required></label>
+							<label>MP3 bitrate (kbps)<select name="bitrate" required></select></label>
 						</fieldset>
 					</div>
 					<p id="profile-storage"></p>
