@@ -412,7 +412,8 @@ to stop receiving frames.
 
 Available when `GET /api/status` advertises `webrtc: true`. Use same-origin
 authenticated POST with `X-Divinus: 1` and a plain text body under 4096 bytes.
-This is the signaling protocol used by the built-in Live page.
+The [built-in Live page](hi3519dv500.md#webrtc-preview) prefers 4K if both
+the camera and the browser support it. Clients select a codec per offer.
 
 1. Send `offer` for the H.264 preview. If status includes `webrtc_4k: true`,
    send `offer-4k` to receive the 3840 × 2160 H.265 main stream instead.
@@ -426,7 +427,9 @@ This is the signaling protocol used by the built-in Live page.
    browser address from its connectivity checks. When available, the
    `X-Divinus-RTP-Time` response header samples the camera PTS clock in
    this track's 90 kHz timestamp space, modulo 2³².
-3. Close the peer and POST `stop` to free the session promptly.
+3. Close the peer and POST `stop` to free the session promptly. To retry
+   an unsuccessful 4K startup in H.264, request a fresh `offer` without
+   the previous session header.
 
 Successful requests return 200. Malformed payloads return 400, invalid or
 expired sessions 404, and capacity or offer failures 503. Do not log SDP or

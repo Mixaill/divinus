@@ -430,9 +430,19 @@
 			}
 		}
 
+		function canReceiveHEVC() {
+			// MP4 playback support does not imply an H.265 WebRTC receiver.
+			try {
+				var caps = RTCRtpReceiver.getCapabilities('video');
+				return caps.codecs.some(function(codec) {
+					return codec.mimeType.toLowerCase() === 'video/h265';
+				});
+			} catch (_) { return false; }
+		}
+
 		async function playWebRTC(player, message, uhd) {
-			var pc, session, closed = false;
-			var timeout = setTimeout(fail, 10000);
+			var pc, session, closed = false, started = false;
+			var timeout = setTimeout(fail, uhd ? 5000 : 10000);
 
 			function signal(body) {
 				var headers = { 'X-Divinus': '1', 'Content-Type': 'text/plain' };
@@ -451,21 +461,36 @@
 				}
 				player.srcObject = null;
 				if (session) {
-					signal('stop').catch(function() {});
+					var stopping = signal('stop').catch(function() {});
 					session = null;
+					return stopping;
 				}
 			}
-			function fail() {
+			async function fail() {
 				if (closed) return;
 				player.onwaiting = player.onplaying = player.onerror = null;
-				release();
-				message.textContent = uhd ? '4K requires WebRTC H.265 decoding. Try WebRTC 1080p.' :
+				var stopping = release();
+				if (uhd && !started) {
+					// Free this viewer slot before requesting AVC. Stop or a
+					// source change while the request is pending cancels the retry.
+					message.textContent = 'Switching to WebRTC 1080p…';
+					if (stopping) await Promise.race([stopping, new Promise(function(resolve) {
+						setTimeout(resolve, 1000);
+					})]);
+					if (location.hash == '#live' && document.getElementById('player') === player)
+						setSource('preview', 'webrtc');
+					return;
+				}
+				message.textContent = uhd ? 'WebRTC 4K interrupted. Retry or switch to WebRTC 1080p.' :
 					'WebRTC unavailable. Check the local network or try HLS.';
 			}
 
 			player.release = release;
 			player.onerror = fail;
-			player.addEventListener('playing', function() { clearTimeout(timeout); }, {once:true});
+			player.addEventListener('loadeddata', function() {
+				started = true;
+				clearTimeout(timeout);
+			}, {once:true});
 			window.addEventListener('pagehide', release);
 			try {
 				pc = new RTCPeerConnection({iceServers: []});
@@ -474,7 +499,7 @@
 					else if (pc.connectionState == 'disconnected') {
 						clearTimeout(timeout);
 						timeout = setTimeout(fail, 5000);
-					} else if (pc.connectionState == 'connected' && player.videoWidth) clearTimeout(timeout);
+					} else if (pc.connectionState == 'connected' && started) clearTimeout(timeout);
 				};
 				pc.ontrack = function(event) {
 					event.track.onended = fail;
@@ -605,7 +630,7 @@
 						document.getElementById('rtc-preview').hidden = false;
 						if (status.webrtc_4k) {
 							document.getElementById('rtc-preview').textContent = 'WebRTC 1080p';
-							document.getElementById('rtc-4k-preview').hidden = false;
+							document.getElementById('rtc-4k-preview').hidden = !canReceiveHEVC();
 						}
 						document.getElementById('hls-preview').classList.remove('primary');
 						startLive();
@@ -634,7 +659,7 @@
 			if (location.hash == '#live' && !document.getElementById('player') &&
 				!document.getElementById('rtc-preview').hidden) {
 				var uhd = !document.getElementById('rtc-4k-preview').hidden &&
-					new URLSearchParams(location.search).get('quality') == '4k';
+					new URLSearchParams(location.search).get('quality') !== '1080p';
 				setSource('preview', uhd ? 'webrtc-4k' : 'webrtc');
 			}
 		}
