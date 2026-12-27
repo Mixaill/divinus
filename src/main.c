@@ -73,7 +73,7 @@ int main(int argc, char *argv[]) {
 
     network_start();
 
-    server_start();
+    if (app_config.web_port) server_start();
 
     if (app_config.rtsp_enable) {
         const char *user = NULL, *pass = NULL;
@@ -138,7 +138,7 @@ int main(int argc, char *argv[]) {
         HAL_INFO("rtsp", "Server has closed!\n");
     }
 
-    server_stop();
+    if (app_config.web_port) server_stop();
 
     network_stop();
 

@@ -193,7 +193,7 @@ int save_video_stream(char index, hal_vidstream *stream) {
         {
             char isH265 = chnState[index].payload == HAL_VIDCODEC_H265 ? 1 : 0;
 
-            if (app_config.mp4_enable) {
+            if (app_config.mp4_enable && (app_config.web_port || app_config.record_enable)) {
                 pthread_mutex_lock(&mp4Mtx);
                 send_mp4_to_client(index, stream, isH265);
                 if (record_active()) record_ingest_stream(stream, isH265);
@@ -333,6 +333,9 @@ void request_idr(void) {
         break;
     }
     if (index != -1) switch (plat) {
+#ifdef DIVINUS_HISI_V5
+        case HAL_PLATFORM_V5: v5_video_request_idr(); break;
+#endif
 #if defined(__ARM_PCS_VFP)
         case HAL_PLATFORM_I6:  i6_video_request_idr(index); break;
         case HAL_PLATFORM_I6C: i6c_video_request_idr(index); break;
@@ -833,6 +836,10 @@ int media_mp4_enable(void) {
 }
 
 int sdk_start(void) {
+#ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5)
+        return v5_start(&app_config, save_video_stream);
+#endif
     int ret;
 
     switch (plat) {
@@ -1076,6 +1083,10 @@ int sdk_start(void) {
 }
 
 int sdk_stop(void) {
+#ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5)
+        return v5_stop();
+#endif
     pthread_join(vidPid, NULL);
 
     if (app_config.jpeg_enable)

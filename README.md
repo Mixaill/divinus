@@ -38,6 +38,7 @@ In spite of these design choices, Divinus boasts numerous features that cater to
 | GK7205V200[^11]          | ✔️           | ✔️           | ✔️          | ✔️          | ✔️                |
 | Hi3519V100[^12]         | ✔️           | ✔️           | ✔️          | ✔️          | ✔️                |
 | Hi3519AV100             | ✔️           | ✔️           | ✔️          | ✔️          | ✔️                |
+| Hi3519DV500[^21]        | ✗            | ✗             | ✗            | ✔️          | ✗                   |
 | Hi3559AV100             | ✔️           | ✔️           | ✔️          | ✔️          | ✔️                |
 | RV11xx[^13]             | ↻            | ✔️           | ✔️          | ✔️          | ↻                 |
 | T31 series              | ✔️           | ✔️           | ✔️          | ✔️          | ✔️                |
@@ -73,6 +74,7 @@ _* At the moment, text, RGB or bitfield bitmaps and PNG overlays are handled, mo
 [^18]: SSC377\(D/DE/QE\) and SSC378\[DE/QE\]
 [^19]: SSC359G
 [^20]: V851S\(E\) and V853
+[^21]: [SIP-K585K5 with IMX585](doc/hi3519dv500.md), one 4K HEVC stream on OT MPP B040
 
 
 ### Documentation

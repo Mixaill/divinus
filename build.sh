@@ -30,7 +30,18 @@ if [ "$1" != "$previous" ]; then
 	make -C src clean
 fi
 
-if [ "$1" = "arm-glibc" ] || [ "$1" = "hisi-v4a" ]; then
+if [ "$1" = "hisi-v5" ]; then
+    # OT MPP B040 headers and libraries must match the running kernel modules.
+    : "${HISI_V5_INCLUDE:?Set the Hi3519DV500 include directory}"
+    : "${HISI_V5_LIB:?Set the directory with the AArch64 musl MPP libraries}"
+    CC=${CC:-aarch64-openipc-linux-musl-gcc}
+    libs="-lss_mpi -lss_mpi_sysbind -lss_mpi_sysmem -lss_mpi_isp -lss_mpi_ae -lss_mpi_awb -lot_mpi_isp"
+    libs="$libs -lsecurec -lacs -lbnr -lcalcflicker -ldehaze -ldrc -lextend_stats -lir_auto -lldci"
+    inc=$(realpath -e "$HISI_V5_INCLUDE") || exit 1
+    lib=$(realpath -e "$HISI_V5_LIB") || exit 1
+    exec make -B -j "${JOBS:-$(nproc)}" -C src CC="$CC" \
+        OPT="-DDIVINUS_HISI_V5 -I$inc $OPT -Werror=implicit-function-declaration -Wl,--no-as-needed -L$lib $libs -lm -ldl -pthread"
+elif [ "$1" = "arm-glibc" ] || [ "$1" = "hisi-v4a" ]; then
 	toolchain toolchain.hisilicon-hi3516cv500 arm -lm
 elif [ "$1" = "arm-musl3" ] || [ "$1" = "hisi-v2a" ] || [ "$1" = "hisi-v3a" ]; then
     toolchain toolchain.hisilicon-hi3516av100 arm
@@ -69,7 +80,7 @@ elif [ "$1" = "riscv64-musl" ] || [ "$1" = "cvitek" ]; then
 else
 	echo "Usage: $0 [arm-glibc|arm-musl3|arm-musl4|arm9-glibc|arm9-musl3|arm9-musl4|arm9-uclibc|"
         echo "           armhf-glibc|armhf-musl|armhf-uclibc|armv6-musl|mips-musl|riscv64-musl|ak39xx|cvitek|gm813x|"
-        echo "           hisi-v1|hisi-v2|hisi-v2a|hisi-v3|hisi-v3a|hisi-v4|hisi-v4a|fhan-v1|fhan-v2|inge-t31|rv11xx|"
+        echo "           hisi-v1|hisi-v2|hisi-v2a|hisi-v3|hisi-v3a|hisi-v4|hisi-v4a|hisi-v5|fhan-v1|fhan-v2|inge-t31|rv11xx|"
         echo "           star6|star6e] (debug)"
 	rm -f .previous
 fi

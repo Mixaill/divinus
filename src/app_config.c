@@ -311,7 +311,8 @@ enum ConfigError app_config_parse(void) {
             app_config.sensor_config, sizeof(app_config.sensor_config));
         if (err != CONFIG_OK && (plat == HAL_PLATFORM_AK ||
              plat == HAL_PLATFORM_V1 || plat == HAL_PLATFORM_V2 ||
-             plat == HAL_PLATFORM_V3 || plat == HAL_PLATFORM_V4))
+             plat == HAL_PLATFORM_V3 || plat == HAL_PLATFORM_V4 ||
+             plat == HAL_PLATFORM_V5))
             goto RET_ERR;
     }
     int port, count;

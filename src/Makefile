@@ -1,6 +1,8 @@
 SRC = $(shell find ./ -name '*.c')
 OBJ = ../divinus
+ifndef GIT_REV
 GIT_REV := $(shell git rev-parse --short HEAD)$(shell git diff --quiet HEAD || echo "-mod")
+endif
 
 .PHONY: clean divinus
 divinus: $(OBJ)

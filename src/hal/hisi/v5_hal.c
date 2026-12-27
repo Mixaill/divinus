@@ -1,0 +1,427 @@
+/* Hi3519DV500, OT MPP B040. Single linear IMX585 pipe on SIP-K585K5.
+ * Build explicitly with DIVINUS_HISI_V5 and the matching external headers.
+ * The board loader owns pinmux, sensor clock selection and cold detection. */
+#ifdef DIVINUS_HISI_V5
+#include "../../app_config.h"
+#include <dlfcn.h>
+#include <pthread.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include "ot_mipi_rx.h"
+#include "ot_sns_ctrl.h"
+#include "ss_mpi_ae.h"
+#include "ss_mpi_awb.h"
+#include "ss_mpi_isp.h"
+#include "ss_mpi_sys.h"
+#include "ss_mpi_sys_bind.h"
+#include "ss_mpi_vb.h"
+#include "ss_mpi_venc.h"
+#include "ss_mpi_vi.h"
+#include "ss_mpi_vpss.h"
+
+enum { WIDTH = 3840, HEIGHT = 2160, OB_LINES = 20, MAX_PACKS = 64 };
+#define YUV OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420
+
+/* The two links use channel 0 of group 0. */
+static const ot_mpp_chn vi = { OT_ID_VI, 0, 0 };
+static const ot_mpp_chn vpss = { OT_ID_VPSS, 0, 0 };
+static const ot_mpp_chn venc = { OT_ID_VENC, 0, 0 };
+static ot_isp_3a_alg_lib ae = { .lib_name = OT_AE_LIB_NAME };
+static ot_isp_3a_alg_lib awb = { .lib_name = OT_AWB_LIB_NAME };
+static hal_chnstate channel;
+static pthread_mutex_t encoder_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static struct {
+    void *lib;
+    ot_isp_sns_obj *sns;
+    int (*deliver)(char, hal_vidstream *);
+    int rx;
+    bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
+    bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
+    bool input_link, encoder, receiving, output_link, streaming;
+    pthread_t isp_tid, video_tid;
+} state = { .rx = -1 };
+
+void v5_system_identify(void)
+{
+    unsigned int id;
+    if (!hal_registry(0x11020ee0, &id, OP_READ)) return;
+    hal_registry(0, NULL, OP_READ);
+    if (id != 0x3519d500) return;
+    strcpy(chip, "Hi3519DV500");
+    strcpy(family, "hisi-gen5");
+    plat = HAL_PLATFORM_V5;
+    chnCount = 1;
+    chnState = &channel;
+}
+
+static int validate(const struct AppConfig *cfg)
+{
+    /* A profile selects a known object, never an arbitrary library path. */
+    static const char *const fields[][3] = {
+        {"sensor", "Sensor_type", "g_sns_imx585_obj"},
+        {"sensor", "DllFile", "libsns_imx585.so"},
+        {"sensor", "Mode", "WDR_MODE_NONE"},
+        {"sensor", "I2cDev", "3"},
+        {"mode", "input_mode", "INPUT_MODE_MIPI"},
+        {"mode", "raw_bitness", "12"},
+        {"mipi", "devno", "0"},
+        {"mipi", "lane_id", "0|1|2|3|-1|-1|-1|-1|"},
+        {"mipi", "lane_divide_mode", "1"},
+        {"mipi", "lane_rate", "1188"},
+        {"mipi", "sns_clk_src", "0"},
+        {"mipi", "sns_rst_src", "0"},
+        {"isp_image", "Isp_Bayer", "BAYER_RGGB"},
+        {"vi_dev", "DevRect_w", "3840"},
+        {"vi_dev", "DevRect_h", "2160"},
+        {"vi_chn", "ImgRect_X", "0"},
+        {"vi_chn", "ImgRect_Y", "20"},
+    };
+    if (!cfg->mp4_enable || !cfg->mp4_codecH265 || cfg->mp4_mode != HAL_VIDMODE_VBR ||
+        cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
+        (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
+        !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
+        cfg->web_port || cfg->audio_enable || cfg->mjpeg_enable || cfg->jpeg_enable ||
+        cfg->osd_enable || cfg->night_mode_enable || cfg->http_post_enable ||
+        cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
+        cfg->antiflicker || cfg->onvif_enable)
+        HAL_ERROR("v5", "Expected one 3840x2160 H.265 VBR RTSP stream at 25 or 30 fps\n");
+
+    FILE *file = fopen(cfg->sensor_config, "r");
+    struct IniConfig ini = {0};
+    if (!open_config(&ini, &file))
+        HAL_ERROR("v5", "Cannot read sensor profile %s\n", cfg->sensor_config);
+    int rc = find_sections(&ini);
+    for (size_t i = 0; !rc && i < sizeof(fields) / sizeof(fields[0]); ++i) {
+        char value[64];
+        if (parse_param_value_n(&ini, fields[i][0], fields[i][1], value, sizeof(value)) ||
+            strcmp(value, fields[i][2])) {
+            HAL_DANGER("v5", "Unsupported IMX585 field %s\n", fields[i][1]);
+            rc = -1;
+        }
+    }
+    int fps;
+    if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 25, 30, &fps) ||
+                fps != (int)cfg->mp4_fps)) {
+        HAL_DANGER("v5", "Sensor and encoder frame rates differ\n");
+        rc = -1;
+    }
+    free(ini.str);
+    return rc;
+}
+
+#define TRY(call) do { int rc_ = (call); if (rc_) { \
+    HAL_DANGER("v5", "%s failed (%#x)\n", #call, (unsigned)rc_); return rc_; \
+} } while (0)
+
+static int system_init(void)
+{
+    /* Online VI feeds VPSS directly. Keep four uncompressed NV21 buffers. */
+    ot_vb_cfg pools = { .max_pool_cnt = 1, .common_pool = {
+        { .blk_size = WIDTH * HEIGHT * 3 / 2, .blk_cnt = 4 }
+    }};
+    ot_vi_vpss_mode mode = { .mode = {OT_VI_ONLINE_VPSS_ONLINE} };
+    TRY(ss_mpi_vb_set_cfg(&pools));
+    TRY(ss_mpi_vb_init());
+    state.vb = true;
+    TRY(ss_mpi_sys_init());
+    state.sys = true;
+    TRY(ss_mpi_sys_set_vi_vpss_mode(&mode));
+    return 0;
+}
+
+static int receiver_init(void)
+{
+    unsigned int zero = 0;
+    lane_divide_mode_t lanes = LANE_DIVIDE_MODE_1;
+    combo_dev_attr_t attr = {
+        .input_mode = INPUT_MODE_MIPI, .data_rate = MIPI_DATA_RATE_X1,
+        .img_rect = {0, OB_LINES, WIDTH, HEIGHT},
+        .mipi_attr = { .input_data_type = DATA_TYPE_RAW_12BIT,
+            .wdr_mode = OT_MIPI_WDR_MODE_NONE,
+            .lane_id = {0, 1, 2, 3, -1, -1, -1, -1} }
+    };
+    ext_data_type_t ext = { .num = 3, .ext_data_bit_width = {12, 12, 12},
+                            .ext_data_type = {0x37, 0x2c, 0x2c} };
+    state.rx = open("/dev/ot_mipi_rx", O_RDWR | O_CLOEXEC);
+    if (state.rx < 0) HAL_ERROR("v5", "MIPI RX: %s\n", strerror(errno));
+    TRY(ioctl(state.rx, OT_MIPI_SET_HS_MODE, &lanes));
+    TRY(ioctl(state.rx, OT_MIPI_ENABLE_MIPI_CLOCK, &zero));
+    state.mipi_clk = true;
+    TRY(ioctl(state.rx, OT_MIPI_RESET_MIPI, &zero));
+    TRY(ioctl(state.rx, OT_MIPI_ENABLE_SENSOR_CLOCK, &zero));
+    state.sns_clk = true;
+    TRY(ioctl(state.rx, OT_MIPI_RESET_SENSOR, &zero));
+    TRY(ioctl(state.rx, OT_MIPI_SET_DEV_ATTR, &attr));
+    TRY(ioctl(state.rx, OT_MIPI_SET_EXT_DATA_TYPE, &ext));
+    TRY(ioctl(state.rx, OT_MIPI_UNRESET_MIPI, &zero));
+    TRY(ioctl(state.rx, OT_MIPI_UNRESET_SENSOR, &zero));
+    usleep(20000);
+    return 0;
+}
+
+static int input_init(void)
+{
+    ot_vi_dev_attr dev = {
+        .intf_mode = OT_VI_INTF_MODE_MIPI, .work_mode = OT_VI_WORK_MODE_MULTIPLEX_1,
+        .component_mask = {0xfff00000, 0}, .scan_mode = OT_VI_SCAN_PROGRESSIVE,
+        .ad_chn_id = {-1, -1, -1, -1}, .data_seq = OT_VI_DATA_SEQ_YVYU,
+        .data_type = OT_VI_DATA_TYPE_RAW, .in_size = {WIDTH, HEIGHT}
+    };
+    ot_vi_wdr_fusion_grp_attr fusion = { .wdr_mode = OT_WDR_MODE_NONE,
+        .cache_line = HEIGHT, .pipe_id = {0} };
+    ot_vi_pipe_attr pipe = { .size = {WIDTH, HEIGHT},
+        .pixel_format = OT_PIXEL_FORMAT_RGB_BAYER_12BPP,
+        .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
+    ot_vi_chn_attr ch = { .size = {WIDTH, HEIGHT}, .pixel_format = YUV,
+        .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
+        .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
+    TRY(ss_mpi_vi_set_dev_attr(0, &dev));
+    TRY(ss_mpi_vi_enable_dev(0));
+    state.dev = true;
+    TRY(ss_mpi_vi_bind(0, 0));
+    state.bound = true;
+    TRY(ss_mpi_vi_set_wdr_fusion_grp_attr(0, &fusion));
+    TRY(ss_mpi_vi_create_pipe(0, &pipe));
+    state.pipe = true;
+    TRY(ss_mpi_vi_start_pipe(0));
+    state.running = true;
+    TRY(ss_mpi_vi_set_chn_attr(0, 0, &ch));
+    TRY(ss_mpi_vi_enable_chn(0, 0));
+    state.output = true;
+    return 0;
+}
+
+static void *isp_run(void *arg)
+{
+    int rc = ss_mpi_isp_run(0);
+    if (keepRunning) {
+        HAL_DANGER("v5", "ISP stopped unexpectedly (%#x)\n", rc);
+        keepRunning = 0;
+    }
+    return NULL;
+}
+
+static int launch(pthread_t *tid, size_t stack, void *(*run)(void *))
+{
+    pthread_attr_t attr;
+    TRY(pthread_attr_init(&attr));
+    int rc = pthread_attr_setstacksize(&attr, MAX(stack, 256 * 1024));
+    if (!rc) rc = pthread_create(tid, &attr, run, NULL);
+    pthread_attr_destroy(&attr);
+    return rc;
+}
+
+static int isp_init(const struct AppConfig *cfg)
+{
+    ot_isp_pub_attr attr = {
+        .wnd_rect = {0, 0, WIDTH, HEIGHT}, .sns_size = {WIDTH, HEIGHT},
+        .frame_rate = cfg->mp4_fps, .bayer_format = OT_ISP_BAYER_RGGB,
+        .wdr_mode = OT_WDR_MODE_NONE,
+        .mipi_crop_attr = { .mipi_crop_offset = {0, 0, WIDTH, HEIGHT + OB_LINES} }
+    };
+    ot_isp_sns_commbus bus = { .i2c_dev = 3 };
+    TRY(state.sns->pfn_set_bus_info(0, bus));
+    TRY(state.sns->pfn_register_callback(0, &ae, &awb));
+    state.callbacks = true;
+    TRY(ss_mpi_ae_register(0, &ae));
+    state.ae = true;
+    TRY(ss_mpi_awb_register(0, &awb));
+    state.awb = true;
+    TRY(ss_mpi_isp_mem_init(0));
+    state.isp = true;
+    TRY(ss_mpi_isp_set_pub_attr(0, &attr));
+    TRY(ss_mpi_isp_init(0));
+    ot_isp_exposure_attr exp;
+    TRY(ss_mpi_isp_get_exposure_attr(0, &exp));
+    exp.auto_attr.ae_mode = OT_ISP_AE_MODE_FIX_FRAME_RATE;
+    TRY(ss_mpi_isp_set_exposure_attr(0, &exp));
+    TRY(launch(&state.isp_tid, cfg->isp_thread_stack_size, isp_run));
+    state.imaging = true;
+    return 0;
+}
+
+static int output_init(const struct AppConfig *cfg)
+{
+    ot_vpss_grp_attr grp = { .max_width = WIDTH, .max_height = HEIGHT,
+        .pixel_format = YUV, .dynamic_range = OT_DYNAMIC_RANGE_SDR8,
+        .dei_mode = OT_VPSS_DEI_MODE_OFF, .frame_rate = {-1, -1} };
+    ot_vpss_chn_attr ch = { .width = WIDTH, .height = HEIGHT,
+        .mirror_en = cfg->mirror, .flip_en = cfg->flip,
+        .chn_mode = OT_VPSS_CHN_MODE_USER, .pixel_format = YUV,
+        .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
+        .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate = {-1, -1} };
+    TRY(ss_mpi_vpss_create_grp(0, &grp));
+    state.group = true;
+    TRY(ss_mpi_vpss_set_chn_attr(0, 0, &ch));
+    TRY(ss_mpi_vpss_enable_chn(0, 0));
+    state.scaled = true;
+    TRY(ss_mpi_vpss_start_grp(0));
+    state.scaling = true;
+    TRY(ss_mpi_sys_bind(&vi, &vpss));
+    state.input_link = true;
+    return 0;
+}
+
+static int encoder_init(const struct AppConfig *cfg)
+{
+    ot_venc_chn_attr attr = {
+        .venc_attr = { .type = OT_PT_H265, .max_pic_width = WIDTH,
+            .max_pic_height = HEIGHT, .buf_size = WIDTH * HEIGHT, .h265_attr.frame_buf_ratio = 100,
+            .pic_width = WIDTH, .pic_height = HEIGHT, .is_by_frame = TD_TRUE },
+        .rc_attr = { .rc_mode = OT_VENC_RC_MODE_H265_VBR,
+            .h265_vbr = { .gop = cfg->mp4_gop, .stats_time = 2,
+                .src_frame_rate = cfg->mp4_fps, .dst_frame_rate = cfg->mp4_fps,
+                .max_bit_rate = cfg->mp4_bitrate } },
+        .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
+    };
+    ot_venc_h265_vui vui;
+    ot_venc_start_param start = { .recv_pic_num = -1 };
+    TRY(ss_mpi_venc_create_chn(0, &attr));
+    state.encoder = true;
+    TRY(ss_mpi_venc_get_h265_vui(0, &vui));
+    vui.vui_time_info.timing_info_present_flag = 1;
+    vui.vui_time_info.num_units_in_tick = 1;
+    vui.vui_time_info.time_scale = cfg->mp4_fps;
+    TRY(ss_mpi_venc_set_h265_vui(0, &vui));
+    TRY(ss_mpi_venc_start_chn(0, &start));
+    state.receiving = true;
+    TRY(ss_mpi_sys_bind(&vpss, &venc));
+    state.output_link = true;
+    int fd = ss_mpi_venc_get_fd(0);
+    if (fd < 0) return fd;
+    channel = (hal_chnstate){ .fileDesc = fd, .enable = true,
+        .mainLoop = true, .payload = HAL_VIDCODEC_H265 };
+    return 0;
+}
+
+void v5_video_request_idr(void)
+{
+    pthread_mutex_lock(&encoder_lock);
+    if (state.receiving && ss_mpi_venc_request_idr(0, TD_TRUE))
+        HAL_WARNING("v5", "IDR request failed\n");
+    pthread_mutex_unlock(&encoder_lock);
+}
+
+static int deliver_frame(const ot_venc_stream *stream)
+{
+    hal_vidpack packs[MAX_PACKS] = {0};
+    hal_vidstream frame = { .pack = packs, .count = stream->pack_cnt, .seq = stream->seq };
+    if (!frame.count || frame.count > MAX_PACKS) return -1;
+    for (unsigned int i = 0; i < frame.count; ++i) {
+        const ot_venc_pack *p = &stream->pack[i];
+        if (!p->addr || p->offset >= p->len || p->len - p->offset < 5) return -1;
+        packs[i].data = p->addr + p->offset;
+        packs[i].length = p->len - p->offset;
+        packs[i].timestamp = p->pts;
+        /* Multiple NALs per pack must take the RTP Annex B splitter. */
+        if (p->data_num == 1) {
+            packs[i].naluCnt = 1;
+            packs[i].nalu[0].length = packs[i].length;
+            packs[i].nalu[0].type = p->data_type.h265_type;
+        }
+    }
+    return state.deliver(0, &frame);
+}
+
+static int read_frame(void)
+{
+    ot_venc_pack packs[MAX_PACKS];
+    ot_venc_chn_status status;
+    TRY(ss_mpi_venc_query_status(0, &status));
+    if (!status.cur_packs || status.cur_packs > MAX_PACKS)
+        HAL_ERROR("v5", "Unexpected pack count %u\n", status.cur_packs);
+    ot_venc_stream stream = { .pack = packs, .pack_cnt = status.cur_packs };
+    TRY(ss_mpi_venc_get_stream(0, &stream, 500));
+    int rc = deliver_frame(&stream);
+    TRY(ss_mpi_venc_release_stream(0, &stream));
+    return rc;
+}
+
+static void *video_run(void *arg)
+{
+    struct pollfd fd = { .fd = channel.fileDesc, .events = POLLIN };
+    unsigned int idle = 0, frames = 0;
+    while (keepRunning) {
+        int count = poll(&fd, 1, 500);
+        if (count < 0 && errno == EINTR) continue;
+        if (!count && ++idle < 20) continue;
+        if (count <= 0 || !(fd.revents & POLLIN) || read_frame()) {
+            HAL_DANGER("v5", "VENC stopped after %u frames (poll %d, events %#x)\n",
+                       frames, count, fd.revents);
+            keepRunning = 0;
+            break;
+        }
+        idle = 0;
+        if (++frames == 2) HAL_INFO("v5", "First two HEVC frames delivered\n");
+    }
+    return NULL;
+}
+
+int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
+{
+    if (state.lib || !deliver || validate(cfg)) return -1;
+    state.lib = dlopen("/usr/lib/sensors/libsns_imx585.so", RTLD_NOW | RTLD_LOCAL);
+    if (!state.lib) HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
+    state.sns = dlsym(state.lib, "g_sns_imx585_obj");
+    state.deliver = deliver;
+    if (!state.sns || !state.sns->pfn_set_bus_info || !state.sns->pfn_register_callback ||
+        !state.sns->pfn_un_register_callback || system_init() || receiver_init() ||
+        input_init() || isp_init(cfg) || output_init(cfg) || encoder_init(cfg) ||
+        launch(&state.video_tid, cfg->venc_stream_thread_stack_size, video_run)) {
+        v5_stop();
+        HAL_ERROR("v5", "Failed to start IMX585 pipeline\n");
+    }
+    state.streaming = true;
+    strcpy(sensor, "imx585");
+    HAL_INFO("v5", "IMX585 I2C3 RAW12 RGGB 3840x2160@%u H265 VBR %u kbps GOP %u\n",
+        cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop);
+    return 0;
+}
+
+/* Unwind only resources owned by this process, including partial starts. */
+#define DROP(flag, call) do { if (state.flag) { \
+    int rc_ = (call); if (rc_) { failed = 1; \
+        HAL_DANGER("v5", "%s cleanup failed (%#x)\n", #call, (unsigned)rc_); } \
+    state.flag = false; } } while (0)
+
+int v5_stop(void)
+{
+    int failed = 0;
+    unsigned int zero = 0;
+    keepRunning = 0;
+    DROP(streaming, pthread_join(state.video_tid, NULL));
+    pthread_mutex_lock(&encoder_lock);
+    DROP(output_link, ss_mpi_sys_unbind(&vpss, &venc));
+    DROP(receiving, ss_mpi_venc_stop_chn(0));
+    DROP(encoder, ss_mpi_venc_destroy_chn(0));
+    channel.enable = false;
+    pthread_mutex_unlock(&encoder_lock);
+    DROP(input_link, ss_mpi_sys_unbind(&vi, &vpss));
+    DROP(scaling, ss_mpi_vpss_stop_grp(0));
+    DROP(scaled, ss_mpi_vpss_disable_chn(0, 0));
+    DROP(group, ss_mpi_vpss_destroy_grp(0));
+    DROP(isp, ss_mpi_isp_exit(0));
+    DROP(imaging, pthread_join(state.isp_tid, NULL));
+    DROP(callbacks, state.sns->pfn_un_register_callback(0, &ae, &awb));
+    DROP(awb, ss_mpi_awb_unregister(0, &awb));
+    DROP(ae, ss_mpi_ae_unregister(0, &ae));
+    DROP(output, ss_mpi_vi_disable_chn(0, 0));
+    DROP(running, ss_mpi_vi_stop_pipe(0));
+    DROP(pipe, ss_mpi_vi_destroy_pipe(0));
+    DROP(bound, ss_mpi_vi_unbind(0, 0));
+    DROP(dev, ss_mpi_vi_disable_dev(0));
+    if (state.sns_clk && ioctl(state.rx, OT_MIPI_RESET_SENSOR, &zero)) failed = 1;
+    DROP(sns_clk, ioctl(state.rx, OT_MIPI_DISABLE_SENSOR_CLOCK, &zero));
+    if (state.mipi_clk && ioctl(state.rx, OT_MIPI_RESET_MIPI, &zero)) failed = 1;
+    DROP(mipi_clk, ioctl(state.rx, OT_MIPI_DISABLE_MIPI_CLOCK, &zero));
+    if (state.rx >= 0) close(state.rx);
+    state.rx = -1;
+    DROP(sys, ss_mpi_sys_exit());
+    DROP(vb, ss_mpi_vb_exit());
+    if (state.lib) dlclose(state.lib);
+    state.lib = NULL;
+    state.sns = NULL;
+    return failed;
+}
+#endif

@@ -17,7 +17,9 @@ unsigned long long lastMillisTemp = 0;
 float lastReadTemp = 0.0 / 0.0;
 
 void hal_identify(void) {
-#if defined(__ARM_PCS_VFP)
+#if defined(DIVINUS_HISI_V5)
+    v5_system_identify();
+#elif defined(__ARM_PCS_VFP)
     if (i6_system_identify()) return;
     if (i6c_system_identify()) return;
     if (m6_system_identify()) return;
