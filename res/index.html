@@ -647,9 +647,46 @@
 				fields.text.setCustomValidity(new Blob([value]).size > 79 || /["#;]| $/.test(value) ?
 					'Use up to 79 bytes. Remove double quotes, #, semicolons and trailing spaces.' : '');
 			}
-			fields.text.oninput = validate;
+			var file = document.getElementById('overlay-file');
+			var image = document.getElementById('overlay-image');
+			var caption = document.getElementById('overlay-caption');
+			var current = false;
+			function checkImage() {
+				var logo = file.files[0];
+				file.setCustomValidity(!image.checked ? '' :
+					logo && logo.size > 1048576 ? 'Please choose an image up to 1 MiB.' :
+					!logo && !current ? 'Please choose a PNG or BMP.' : '');
+				if (image.checked) fields.text.value = '';
+				validate();
+			}
+			fields.text.oninput = function() {
+				if (fields.text.value) image.checked = false;
+				checkImage();
+			};
+			image.onchange = checkImage;
+			file.onchange = function() {
+				image.checked = !!file.files.length || current;
+				checkImage();
+			};
+			function refresh(data) {
+				image.checked = current = !!data.img;
+				file.value = '';
+				caption.textContent = current ? 'Use current image' : 'Use image';
+				checkImage();
+			}
+			function sendOverlay(req, payload) {
+				var logo = image.checked && file.files[0];
+				if (logo) {
+					req.setRequestHeader('Content-Type', 'application/octet-stream');
+					req.setRequestHeader('X-Divinus-Overlay', payload);
+					req.send(logo);
+				} else {
+					req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+					req.send((image.checked ? 'image=keep&' : '') + payload);
+				}
+			}
 			slot.onchange = function() {
-				setupForm('overlay', 'osd/' + slot.value, fields);
+				setupForm('overlay', 'osd/' + slot.value, fields, refresh, sendOverlay);
 				fields.text.setCustomValidity('');
 			};
 			slot.onchange();
@@ -680,7 +717,7 @@
 			setupForm('night', 'night', fields, showNight);
 		}
 
-		function setupForm(id, endpoint, fields, refresh) {
+		function setupForm(id, endpoint, fields, refresh, customSend) {
 			var ready = false, busy = false;
 			var form = document.getElementById(id + '-form');
 			var message = document.getElementById(id + '-message');
@@ -702,7 +739,7 @@
 				req.open(action ? 'POST' : 'GET', '/api/' + endpoint);
 				req.timeout = 10000;
 				if (action) {
-					req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+					if (!customSend) req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
 					req.setRequestHeader('X-Divinus', '1');
 				}
 				req.onloadend = function() {
@@ -725,7 +762,8 @@
 					}
 					form.querySelectorAll('fieldset,button').forEach(function(el) { el.disabled = !ready; });
 				};
-				req.send(action ? payload : null);
+				if (action && customSend) customSend(req, payload);
+				else req.send(action ? payload : null);
 			}
 
 			form.oninput = function() { inform('Changes have not been applied.'); };
@@ -1102,6 +1140,8 @@
 						<legend>Overlay</legend>
 						<label>Region<select id="overlay-region"></select></label>
 						<label>Text<input type="text" name="text" maxlength="79" placeholder="Empty to clear"></label>
+						<label>Logo (PNG or BMP, up to 1 MiB)<input type="file" id="overlay-file" accept=".bmp,.png"></label>
+						<label><input type="checkbox" id="overlay-image"> <span id="overlay-caption">Use image</span></label>
 						<label>Font family<input type="text" name="font" required maxlength="31"></label>
 						<label>Font size<input type="number" name="size" min="8" max="160" step="0.1" required></label>
 						<label>Opacity (0–255)<input type="number" name="opal" min="0" max="255" required></label>
