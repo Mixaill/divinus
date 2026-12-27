@@ -3,6 +3,7 @@
  * The board loader owns pinmux, sensor clock selection and cold detection. */
 #ifdef DIVINUS_HISI_V5
 #include "../../app_config.h"
+#include "../../fmt/nal.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <poll.h>
@@ -115,7 +116,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
-        cfg->web_port || cfg->audio_enable || cfg->mjpeg_enable || cfg->jpeg_enable ||
+        cfg->audio_enable || cfg->mjpeg_enable || cfg->jpeg_enable ||
         cfg->osd_enable || cfg->night_mode_enable || cfg->http_post_enable ||
         cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
         cfg->antiflicker || cfg->onvif_enable)
@@ -374,6 +375,29 @@ void v5_video_request_idr(void)
     pthread_mutex_unlock(&encoder_lock);
 }
 
+/* B040 can aggregate VPS, SPS, PPS and the IDR in one Annex B pack.
+ * The HTTP muxer consumes offsets including the start codes. Leave an
+ * unindexable pack to the RTSP splitter, never describe a partial frame. */
+static void index_hevc(hal_vidpack *pack)
+{
+    const unsigned char *data = pack->data;
+    unsigned int len = pack->length, off = nal_find_startcode(data, 0, len);
+    unsigned int count = 0;
+    pack->naluCnt = 0;
+    if (off != 0) return;
+    while (off < len) {
+        unsigned int start = off + (data[off + 2] == 1 ? 3 : 4);
+        unsigned int next = nal_find_startcode(data, start, len);
+        if (next - start < 2 || count >= sizeof(pack->nalu) / sizeof(pack->nalu[0]))
+            return;
+        pack->nalu[count++] = (hal_vidnalu){
+            .offset = off, .length = next - off, .type = (data[start] >> 1) & 63
+        };
+        off = next;
+    }
+    pack->naluCnt = count;
+}
+
 static int deliver_frame(const ot_venc_stream *stream)
 {
     hal_vidpack packs[MAX_PACKS] = {0};
@@ -386,7 +410,9 @@ static int deliver_frame(const ot_venc_stream *stream)
         packs[i].length = p->len - p->offset;
         packs[i].timestamp = p->pts;
         /* Multiple NALs per pack must take the RTP Annex B splitter. */
-        if (p->data_num == 1) {
+        if (app_config.web_port) {
+            index_hevc(&packs[i]);
+        } else if (p->data_num == 1) {
             packs[i].naluCnt = 1;
             packs[i].nalu[0].length = packs[i].length;
             packs[i].nalu[0].type = p->data_type.h265_type;

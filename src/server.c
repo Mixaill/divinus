@@ -254,7 +254,7 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
 
         /* A pack that carries only parameter sets makes no new fragment;
          * sending then would repeat the previous frame and its audio. */
-        char gotSlice = 0;
+        enum { NO_SLICE, DELTA_SLICE, KEY_SLICE } gotSlice = NO_SLICE;
         for (char j = 0; j < pack->naluCnt; j++) {
             /* nalu[].offset points at the start code, which is 3 or 4
              * bytes depending on the encoder; the muxer wants the payload. */
@@ -269,12 +269,18 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
                 mp4_set_vps(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen);
             else if (!anyClient)
                 continue;
-            else if (pack->nalu[j].type == NalUnitType_CodedSliceIdr || pack->nalu[j].type == NalUnitType_CodedSliceAux) {
-                mp4_set_slice(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen, 1);
-                gotSlice = 1;
-            } else if (pack->nalu[j].type == NalUnitType_CodedSliceNonIdr) {
-                mp4_set_slice(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen, 0);
-                gotSlice = 1;
+            else {
+                int type = pack->nalu[j].type;
+                int key = type == NalUnitType_CodedSliceIdr || type == NalUnitType_CodedSliceAux ||
+                    (isH265 && type == 20); /* IDR_N_LP */
+                if (!key && type != NalUnitType_CodedSliceNonIdr &&
+                    !(isH265 && type == 0)) /* TRAIL_N */
+                    continue;
+                if (mp4_set_slice(pack_data + pack->nalu[j].offset + scLen,
+                        pack->nalu[j].length - scLen, key) != BUF_OK)
+                    gotSlice = NO_SLICE;
+                else
+                    gotSlice = key ? KEY_SLICE : DELTA_SLICE;
             }
         }
         if (!anyClient || !gotSlice) continue;
@@ -287,6 +293,10 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
             if (client_fds[i].type != STREAM_MP4) continue;
 
             if (!client_fds[i].mp4.header_sent) {
+#ifdef DIVINUS_HISI_V5
+                /* VENC can have a P frame queued when request_idr() returns. */
+                if (plat == HAL_PLATFORM_V5 && gotSlice != KEY_SLICE) continue;
+#endif
                 struct BitBuf header_buf;
                 err = mp4_get_header(&header_buf);
                 chk_err_continue ssize_t len_size =
@@ -761,6 +771,17 @@ void respond_request(http_request_t *req) {
         send_http_error(req->clntFd, 403);
         return;
     }
+
+#ifdef DIVINUS_HISI_V5
+    /* Generic live reconfiguration tears down channels that the DV500
+     * media layer does not own. Keep the fixed profile and its preview. */
+    if (plat == HAL_PLATFORM_V5 && (EQUALS(req->uri, "/exit") ||
+        (STARTS_WITH(req->uri, "/api/") &&
+         (req->query || !EQUALS(req->method, "GET"))))) {
+        send_http_error(req->clntFd, 501);
+        return;
+    }
+#endif
 
     if (EQUALS(req->uri, "/exit")) {
         respLen = sprintf(response,
