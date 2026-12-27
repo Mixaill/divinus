@@ -86,7 +86,7 @@
 		.menu { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; }
 		.menu a { display: inline-block; padding: .5em 1em; margin: 0; border-radius: 4px; }
 		.menu a:hover, .menu a[aria-current] { color: #fff; background: rgba(255,255,255,.15); }
-		.menu-links { margin: 0; }
+		.menu-links { display: flex; align-items: center; white-space: nowrap; margin: 0; }
 		.menu-toggle { display: none; }
 		.panel, .panel:target ~ #status { display: none; }
 		.panel:target { display: block; margin: 0; }
@@ -98,8 +98,7 @@
 
 		.loading .panel:not(#live) .cont > :not(h2) { display: none; }
 		.loading .panel:not(#live) .cont::after { content: "Loading settings…"; }
-		#navigation #night-link, .video-settings #generic-night { display: none; }
-		.night-settings #navigation #night-link { display: block; }
+		.menu a[hidden], .video-settings #generic-night { display: none; }
 		#video-form, .video-settings #media .cont > .row, .video-settings #media .cont > .actions,
 		.video-settings .panel:not(#live) .cont > .actions button,
 		.video-settings a[href^="javascript:"] { display: none; }
@@ -452,6 +451,7 @@
 
 		function setupNightSettings() {
 			document.body.classList.add('night-settings');
+			document.getElementById('night-link').hidden = false;
 			var fields = {};
 			document.querySelectorAll('#night-form [name]').forEach(function(input) {
 				fields[input.name] = input;
@@ -577,7 +577,7 @@
 		<div class="menu-links" id="menu-links" onclick="document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false')">
 			<a href="#live" class="white">Live</a>
 			<a href="#media" class="white">Media</a>
-			<a id="night-link" href="#night" class="white">Day / Night</a>
+			<a id="night-link" hidden href="#night" class="white">Day / Night</a>
 			<a href="#network" class="white">Network</a>
 			<a href="#osd" class="white">OSD</a>
 			<a href="#system" class="white">System</a>
