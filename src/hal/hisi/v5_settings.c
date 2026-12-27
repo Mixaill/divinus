@@ -64,7 +64,7 @@ bool v5_parse_form(char *form, struct v5_field *fields, unsigned count, bool *sa
 
 /* Change only the selected scalars. Keep comments, credentials, the
  * whitelist and unrelated sections intact, even across separate saves. */
-static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsigned count)
+static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsigned count, bool insert)
 {
     char *line = NULL;
     size_t cap = 0;
@@ -76,20 +76,14 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
     for (;;) {
         ssize_t length = getline(&line, &cap, in);
         bool boundary = length < 0 || !strchr(" \t#;\r\n", line[0]);
-        if (boundary && !strcmp(section, "mp4")) {
-            /* GOP defaults to fps in app_config_parse and can be absent. */
-            for (unsigned i = 0; i < count; ++i) {
-                if (strcmp(fields[i].key, "gop") || (seen & (1u << i))) continue;
-                if (fprintf(out, "%s%*sgop: %s\n", newline ? "" : "\n",
-                            (int)indent, "", fields[i].value) < 0) goto done;
-                seen |= 1u << i;
-            }
-        }
-        /* OSD entries and the anti-flicker frequency are optional. */
-        if (boundary && (!strcmp(section, "osd") || !strcmp(section, "isp"))) {
+        /* A startup form can introduce optional settings, including a new
+         * section. Preserve the stricter checks for live driver updates. */
+        if (boundary && *section) {
             for (unsigned i = 0; i < count; ++i) {
                 if (strcmp(fields[i].section, section) || (seen & (1u << i))) continue;
-                if (!strcmp(section, "isp") && strcmp(fields[i].key, "antiflicker")) continue;
+                if (!insert && strcmp(section, "osd") &&
+                    (strcmp(section, "mp4") || strcmp(fields[i].key, "gop")) &&
+                    (strcmp(section, "isp") || strcmp(fields[i].key, "antiflicker"))) continue;
                 if (fprintf(out, "%s%*s%s: %s\n", newline ? "" : "\n", (int)indent, "",
                             fields[i].key, fields[i].value) < 0) goto done;
                 newline = true;
@@ -101,6 +95,7 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
         char *key = line + strspn(line, " \t");
         if (boundary) {
             section = "";
+            indent = 2;
             for (unsigned i = 0; i < count; ++i) {
                 size_t n = strlen(fields[i].section);
                 if (!strncasecmp(key, fields[i].section, n) && key[n] == ':') {
@@ -123,7 +118,8 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
             value++;
             value += strspn(value, " \t");
             const char *end = value + strcspn(value, " \t;#\r\n");
-            if (!strcmp(section, "osd") && strstr(fields[i].key, "_text")) {
+            if ((!strcmp(section, "osd") && strstr(fields[i].key, "_text")) ||
+                !strcmp(fields[i].key, "time_format")) {
                 end = value + strcspn(value, ";#\r\n");
                 while (end > value && (end[-1] == ' ' || end[-1] == '\t')) --end;
             }
@@ -133,26 +129,50 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
         }
         if (i == count && fputs(line, out) == EOF) goto done;
     }
+    for (unsigned i = 0; insert && i < count; ++i) {
+        if (seen & (1u << i)) continue;
+        if (fprintf(out, "%s%s:\n", newline ? "" : "\n", fields[i].section) < 0) goto done;
+        newline = true;
+        for (unsigned j = i; j < count; ++j) {
+            if (strcmp(fields[j].section, fields[i].section)) continue;
+            if (fprintf(out, "  %s: %s\n", fields[j].key, fields[j].value) < 0) goto done;
+            seen |= 1u << j;
+        }
+    }
     ok = feof(in) && !ferror(in) && seen == (1u << count) - 1;
 done:
     free(line);
     return ok;
 }
 
-bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count)
+static bool prepare(char *tmp, const struct v5_field *fields, unsigned count, bool insert)
 {
     FILE *in = fopen(app_config_path, "r");
     if (!in) return false;
     sprintf(tmp, "%s.XXXXXX", app_config_path);
     int fd = mkstemp(tmp);
     FILE *out = fd < 0 ? NULL : fdopen(fd, "w");
-    bool ok = out && write_yaml(in, out, fields, count) && !fflush(out) && !fsync(fd);
+    bool ok = out && write_yaml(in, out, fields, count, insert) && !fflush(out) && !fsync(fd);
     if (out) {
         if (fclose(out)) ok = false;
     } else if (fd >= 0) close(fd);
     fclose(in);
     if (!ok && fd >= 0) unlink(tmp);
     return ok;
+}
+
+bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count)
+{
+    return prepare(tmp, fields, count, false);
+}
+
+enum v5_result v5_save_options(const struct v5_field *fields, unsigned count)
+{
+    char tmp[PATH_MAX + 8];
+    if (!prepare(tmp, fields, count, true)) return V5_IO_ERROR;
+    if (!rename(tmp, app_config_path)) return V5_OK;
+    unlink(tmp);
+    return V5_IO_ERROR;
 }
 
 enum v5_result v5_settings_write(char *form)

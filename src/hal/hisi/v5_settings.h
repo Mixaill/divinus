@@ -27,6 +27,8 @@ bool v5_parse_form(char *form, struct v5_field *fields, unsigned count, bool *sa
 bool v5_number(const char *text, unsigned min, unsigned max, unsigned *out);
 bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count);
 
+enum v5_result v5_save_options(const struct v5_field *fields, unsigned count);
+
 enum v5_result v5_update_flicker(int hz);
 int v5_isp_status(char *out, size_t size);
 enum v5_result v5_isp_write(char *form);

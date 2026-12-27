@@ -125,5 +125,16 @@ int main(void)
     verify(ISP "  antiflicker: 60\n" VIDEO);
     CHECK(v5_isp_write((char[]){"action=save&antiflicker=0"}) == V5_OK);
     verify(ISP "  antiflicker: 0\n" VIDEO);
+    fixture("system:\n  time_format: %H %M # clock\nmp4:\n  codec: H265");
+    struct v5_field options[] = {
+        {"mp4","profile","MP"}, {"rtsp","enable","true"}, {"mdns","enable","false"},
+        {"rtsp","audio_codec","pcma"}, {"system","time_format","%H:%M"}
+    };
+    CHECK(v5_save_options(options, 5) == V5_OK);
+    verify("system:\n  time_format: %H:%M # clock\nmp4:\n  codec: H265\n  profile: MP\n"
+           "rtsp:\n  enable: true\n  audio_codec: pcma\nmdns:\n  enable: false\n");
+    fixture("mp4:\n  profile: HP\n  profile: BP\n");
+    CHECK(v5_save_options(options, 5) == V5_IO_ERROR);
+    verify("mp4:\n  profile: HP\n  profile: BP\n");
     CHECK_DONE();
 }
