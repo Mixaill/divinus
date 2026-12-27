@@ -7,7 +7,7 @@
 #endif
 
 extern volatile char graceful, keepRunning;
-extern char audioOn;
+extern _Atomic char audioOn;
 
 extern void *aud_thread;
 extern void *isp_thread;

@@ -1,6 +1,7 @@
 #include "media.h"
 
-char audioOn = 0, udpOn = 0;
+_Atomic char audioOn = 0;
+char udpOn = 0;
 pthread_mutex_t aencMtx, chnMtx, mp4Mtx;
 pthread_t aencPid = 0, audPid = 0, ispPid = 0, vidPid = 0;
 
@@ -471,15 +472,13 @@ int media_video_disable(char index, char jpeg) {
     return 0;
 }
 
-void media_audio_disable(void) {
-    if (!audioOn) return;
-
-    audioOn = 0;
-
-    pthread_join(aencPid, NULL);
-    pthread_join(audPid, NULL);
+static void audio_cleanup(void) {
     ringbuf_destroy(&audRing);
-    shine_close(mp3Enc);
+    if (mp3Enc) shine_close(mp3Enc);
+    mp3Enc = NULL;
+    free(mp3Buf.buf);
+    mp3Buf = (struct BitBuf){0};
+    pcmPos = audDrops = 0;
 
     switch (plat) {
 #if defined(__ARM_PCS_VFP)
@@ -506,10 +505,21 @@ void media_audio_disable(void) {
     }
 }
 
+void media_audio_disable(void) {
+    if (!audioOn) return;
+    audioOn = 0;
+    pthread_join(aencPid, NULL);
+    pthread_join(audPid, NULL);
+    audio_cleanup();
+}
+
 int media_audio_enable(void) {
     int ret = EXIT_SUCCESS;
 
     if (audioOn) return ret;
+
+    if (shine_check_config(app_config.audio_srate, app_config.audio_bitrate) < 0)
+        HAL_ERROR("media", "MP3 samplerate/bitrate configuration is unsupported!\n");
 
     if (ringbuf_init(&audRing, AUD_RING_CAP))
         HAL_ERROR("media", "Audio queue initialization failed!\n");
@@ -537,72 +547,44 @@ int media_audio_enable(void) {
         case HAL_PLATFORM_CVI: ret = cvi_audio_init(app_config.audio_srate); break;
 #endif
     }
-    if (ret)
+    if (ret) {
+        ringbuf_destroy(&audRing);
         HAL_ERROR("media", "Audio initialization failed with %#x!\n%s\n",
             ret, errstr(ret));
-
-    if (shine_check_config(app_config.audio_srate, app_config.audio_bitrate) < 0)
-        HAL_ERROR("media", "MP3 samplerate/bitrate configuration is unsupported!\n");
-    else {
-        mp3Cnf.mpeg.mode = MONO;
-        mp3Cnf.mpeg.bitr = app_config.audio_bitrate;
-        mp3Cnf.mpeg.emph = NONE;
-        mp3Cnf.mpeg.copyright = 0;
-        mp3Cnf.mpeg.original = 1;
-        mp3Cnf.wave.channels = PCM_MONO;
-        mp3Cnf.wave.samplerate = app_config.audio_srate;
-        if (!(mp3Enc = shine_initialise(&mp3Cnf)))
-            HAL_ERROR("media", "MP3 encoder initialization failed!\n");
-
-        pcmSamp = shine_samples_per_pass(mp3Enc);
     }
+
+    mp3Cnf.mpeg.mode = MONO;
+    mp3Cnf.mpeg.bitr = app_config.audio_bitrate;
+    mp3Cnf.mpeg.emph = NONE;
+    mp3Cnf.mpeg.copyright = 0;
+    mp3Cnf.mpeg.original = 1;
+    mp3Cnf.wave.channels = PCM_MONO;
+    mp3Cnf.wave.samplerate = app_config.audio_srate;
+    if (!(mp3Enc = shine_initialise(&mp3Cnf))) {
+        audio_cleanup();
+        HAL_ERROR("media", "MP3 encoder initialization failed!\n");
+    }
+    pcmSamp = shine_samples_per_pass(mp3Enc);
 
     /* Set before the threads start: both loop on audioOn and leave at once
        if they see 0. Set afterwards, it raced with thread start-up, and
        whenever a new thread ran first, audio stopped right after it started. */
     audioOn = 1;
 
-    {
-        pthread_attr_t thread_attr;
-        pthread_attr_init(&thread_attr);
-        size_t stacksize;
-        pthread_attr_getstacksize(&thread_attr, &stacksize);
-        size_t new_stacksize = 16384;
-        if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
-            HAL_DANGER("media", "Can't set stack size %zu\n", new_stacksize);
-        if (pthread_create(
-                        &audPid, &thread_attr, (void *(*)(void *))aud_thread, NULL)) {
-            audioOn = 0;
-            pthread_attr_destroy(&thread_attr);
-            HAL_ERROR("media", "Starting the audio capture thread failed!\n");
-        }
-        if (pthread_attr_setstacksize(&thread_attr, stacksize))
-            HAL_DANGER("media", "Can't set stack size %zu\n", stacksize);
-        pthread_attr_destroy(&thread_attr);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    size_t stacksize = 128 * 1024;
+    if (pthread_attr_setstacksize(&attr, stacksize))
+        HAL_DANGER("media", "Can't set stack size %zu\n", stacksize);
+    int capture = pthread_create(&audPid, &attr, (void *(*)(void *))aud_thread, NULL);
+    int failed = capture || pthread_create(&aencPid, &attr, (void *(*)(void *))aenc_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (failed) {
+        audioOn = 0;
+        if (!capture) pthread_join(audPid, NULL);
+        audio_cleanup();
+        HAL_ERROR("media", "Starting audio threads failed!\n");
     }
-
-    {
-        pthread_attr_t thread_attr;
-        pthread_attr_init(&thread_attr);
-        size_t stacksize;
-        pthread_attr_getstacksize(&thread_attr, &stacksize);
-        size_t new_stacksize = 16384;
-        if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
-            HAL_DANGER("media", "Can't set stack size %zu\n", new_stacksize);
-        if (pthread_create(
-                        &aencPid, &thread_attr, (void *(*)(void *))aenc_thread, NULL)) {
-            /* Stop the capture thread again, so audioOn and the threads agree
-               (media_audio_disable() joins both threads when audioOn is set). */
-            audioOn = 0;
-            pthread_join(audPid, NULL);
-            pthread_attr_destroy(&thread_attr);
-            HAL_ERROR("media", "Starting the audio encoding thread failed!\n");
-        }
-        if (pthread_attr_setstacksize(&thread_attr, stacksize))
-            HAL_DANGER("media", "Can't set stack size %zu\n", stacksize);
-        pthread_attr_destroy(&thread_attr);
-    }
-
     return ret;
 }
 
