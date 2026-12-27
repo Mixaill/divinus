@@ -110,7 +110,6 @@ struct mux {
     unsigned sps_len, pps_len, frames;
     struct BitBuf data;
     struct SampleInfo samples[HLS_FPS];
-    uint64_t ticks;
 };
 
 /* A VENC pack can contain several NALs. Store one length-prefixed sample
@@ -147,7 +146,10 @@ static int publish(struct mux *m)
     struct MoofPositions pos;
     struct BitBuf fragment = {0};
     unsigned bytes = m->data.offset;
-    if (write_moof(&pos, &fragment, sequence + 1, 0, m->ticks, 90000 / HLS_FPS,
+    /* Each published GOP is one second. A new VENC session must not reset
+     * decode time while media sequence numbers continue increasing. */
+    uint64_t ticks = (uint64_t)sequence * 90000;
+    if (write_moof(&pos, &fragment, sequence + 1, 0, ticks, 90000 / HLS_FPS,
                    m->samples, m->frames, NULL, 0) ||
         put_u32_be(&fragment, bytes + 8) || put_str4(&fragment, "mdat") ||
         put(&fragment, m->data.buf, bytes)) {
@@ -180,7 +182,6 @@ static int publish(struct mux *m)
     ++available;
     pthread_cond_broadcast(&ready);
     pthread_mutex_unlock(&lock);
-    m->ticks += 90000;
     m->frames = m->data.offset = 0;
     return 0;
 }
@@ -190,7 +191,8 @@ static int read_frame(struct mux *m)
     ot_venc_chn_status status;
     ot_venc_pack pack[64];
     CALL(ss_mpi_venc_query_status(1, &status));
-    if (!status.cur_packs || status.cur_packs > 64) return -1;
+    if (!status.cur_packs) return 0;
+    if (status.cur_packs > 64) return -1;
     ot_venc_stream stream = {.pack = pack, .pack_cnt = status.cur_packs};
     CALL(ss_mpi_venc_get_stream(1, &stream, 500));
     bool idr = false;
@@ -210,7 +212,8 @@ static int read_frame(struct mux *m)
         CALL(ss_mpi_venc_request_idr(1, TD_TRUE));
         return 0;
     }
-    if (result < 0 || m->data.offset == start) return -1;
+    if (result < 0) return -1;
+    if (m->data.offset == start) return 0; /* parameter sets only */
     if (!m->frames && !idr) {
         m->data.offset = 0;
         return 0;
