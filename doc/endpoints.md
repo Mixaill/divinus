@@ -367,6 +367,15 @@ to stop receiving frames.
 
 **Response**: multipart/x-mixed-replace stream
 
+### `/live.m3u8`
+
+Available when `GET /api/status` advertises `hls: true`. Returns a live
+HLS media playlist for a separate H.264 preview. Resolve the initialization
+segment `/hls/init.mp4` and numbered `/hls/<sequence>.m4s` fragments from
+the playlist. All three resources require the same access as the Live page.
+A fragment outside the retention window returns 404. The first playlist
+request waits for a complete GOP and returns 503 on encoder failure.
+
 ### `/video.mp4`
 
 Continuous MP4 video stream.

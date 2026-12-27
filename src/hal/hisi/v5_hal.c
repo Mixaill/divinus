@@ -12,6 +12,7 @@
 #include "v5_settings.h"
 #include "v5_snapshot.h"
 #include "v5_mjpeg.h"
+#include "v5_hls.h"
 #include "ot_mipi_rx.h"
 #include "ot_sns_ctrl.h"
 #include "ss_mpi_ae.h"
@@ -53,8 +54,8 @@ static struct {
     bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
     bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
     bool input_link, encoder, receiving, output_link, streaming, ready;
-    bool preview;
-    pthread_t isp_tid, video_tid, mjpeg_tid;
+    bool preview, hls;
+    pthread_t isp_tid, video_tid, mjpeg_tid, hls_tid;
 } state = { .rx = -1 };
 
 void v5_system_identify(void)
@@ -196,6 +197,11 @@ static int system_init(void)
         unsigned i = pools.max_pool_cnt++;
         pools.common_pool[i].blk_size = ((app_config.mjpeg_width + 63) & ~63U) *
                                        ((app_config.mjpeg_height + 15) & ~15U) * 3 / 2;
+        pools.common_pool[i].blk_cnt = 4;
+    }
+    if (app_config.web_port) {
+        unsigned i = pools.max_pool_cnt++;
+        pools.common_pool[i].blk_size = HLS_WIDTH * HLS_HEIGHT * 3 / 2;
         pools.common_pool[i].blk_cnt = 4;
     }
     ot_vi_vpss_mode mode = { .mode = {OT_VI_ONLINE_VPSS_ONLINE} };
@@ -413,7 +419,10 @@ enum v5_result v5_update_video(const struct v5_settings *next)
         check_enc.rc_attr.h265_vbr.gop != next->gop ||
         check_enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate ||
         check_out.mirror_en != next->mirror || check_out.flip_en != next->flip ||
-        (image && state.preview && v5_mjpeg_orientation(next->mirror, next->flip))) {
+        (image && state.preview && v5_mjpeg_orientation(next->mirror, next->flip)) ||
+        (image && state.hls && v5_hls_orientation(next->mirror, next->flip))) {
+        if (image && state.preview && v5_mjpeg_orientation(prev_out.mirror_en, prev_out.flip_en))
+            result = V5_ROLLBACK_ERROR;
         if (image && ss_mpi_vpss_set_chn_attr(0, 0, &prev_out)) result = V5_ROLLBACK_ERROR;
         goto undo_video;
     }
@@ -554,6 +563,14 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         }
         state.preview = true;
     }
+    if (cfg->web_port) {
+        if (v5_hls_orientation(cfg->mirror, cfg->flip) ||
+            launch(&state.hls_tid, cfg->venc_stream_thread_stack_size, v5_hls_run)) {
+            v5_stop();
+            HAL_ERROR("v5", "Cannot start HLS thread\n");
+        }
+        state.hls = true;
+    }
     strcpy(sensor, "imx585");
     HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u H265 VBR %u kbps GOP %u sensor=%s lane=%u\n",
         state.profile->bits, cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop,
@@ -576,6 +593,7 @@ int v5_stop(void)
     unsigned int zero = 0;
     keepRunning = 0;
     DROP(streaming, pthread_join(state.video_tid, NULL));
+    DROP(hls, pthread_join(state.hls_tid, NULL));
     DROP(preview, pthread_join(state.mjpeg_tid, NULL));
     pthread_mutex_lock(&encoder_lock);
     state.ready = false;

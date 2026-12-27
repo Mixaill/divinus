@@ -3,6 +3,7 @@
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_settings.h"
 #include "hal/hisi/v5_night.h"
+#include "hal/hisi/v5_hls.h"
 #endif
 
 #define HTTP_MAX_CLIENTS 50
@@ -56,7 +57,7 @@ const http_error_t http_errors[] = {
     {405, "Method Not Allowed", "This method is not handled on this endpoint."},
     {500, "Internal Server Error", "An invalid operation was caught on this request."},
     {501, "Not Implemented", "The server does not support the functionality."},
-    {503, "Service Unavailable", "Snapshot is temporarily unavailable."}
+    {503, "Service Unavailable", "Media is temporarily unavailable."}
 };
 http_header_t http_headers[HTTP_MAX_HEADERS + 1] = {{"\0", "\0"}};
 
@@ -837,6 +838,25 @@ void respond_request(http_request_t *req) {
     if (plat == HAL_PLATFORM_V5 && app_config.night_mode_enable &&
         EQUALS(req->uri, "/api/night") && !req->query) {
         camera_settings(req, v5_night_status, v5_night_write);
+        return;
+    }
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->method, "GET") &&
+        (EQUALS(req->uri, "/live.m3u8") || STARTS_WITH(req->uri, "/hls/"))) {
+        struct BitBuf body = {0};
+        const char *mime;
+        int rc = v5_hls_get(req->uri, &body, &mime);
+        if (rc) {
+            send_http_error(req->clntFd, rc);
+        } else {
+            respLen = sprintf(response,
+                "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nCache-Control: no-store\r\n"
+                "Content-Length: %u\r\nConnection: close\r\n\r\n", mime, body.offset);
+            if (!send_to_fd(req->clntFd, response, respLen))
+                send_to_fd(req->clntFd, body.buf, body.offset);
+            close_socket_fd(req->clntFd);
+        }
+        free(body.buf);
+        req->clntFd = -1;
         return;
     }
     /* Generic reconfiguration would tear down the DV500 pipeline. */
@@ -1692,7 +1712,7 @@ void respond_request(http_request_t *req) {
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
 #ifdef DIVINUS_HISI_V5
-            "\"video_settings\":true,\"night_settings\":%s,"
+            "\"hls\":true,\"video_settings\":true,\"night_settings\":%s,"
 #endif
             "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,

@@ -871,7 +871,7 @@ enum BufError write_avcC(struct BitBuf *ptr, const struct MoovInfo *moov_info) {
     chk_err; // 1 version
     err = put_u8(ptr, moov_info->profile_idc);
     chk_err; // 1 profile
-    err = put_u8(ptr, 0);
+    err = put_u8(ptr, moov_info->sps_length >= 3 ? moov_info->sps[2] : 0);
     chk_err; // 1 compatibility
     err = put_u8(ptr, moov_info->level_idc);
     chk_err; // 1 level

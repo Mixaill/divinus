@@ -1,0 +1,285 @@
+#ifdef DIVINUS_HISI_V5
+#include "v5_hls.h"
+#include "../../fmt/moov.h"
+#include "../../fmt/moof.h"
+#include "../../server.h"
+#include "ss_mpi_sys_bind.h"
+#include "ss_mpi_venc.h"
+#include "ss_mpi_vpss.h"
+
+/* A second, on-demand AVC encoder keeps the main HEVC stream intact.
+ * Publish five independent GOPs and retain the previous five for readers
+ * that are still fetching a segment from an older playlist. */
+enum { WINDOW = 5, SLOTS = WINDOW * 2, MAX_BYTES = 2 * 1024 * 1024 };
+static const ot_mpp_chn output = {OT_ID_VPSS, 0, 2};
+static const ot_mpp_chn encoder = {OT_ID_VENC, 0, 1};
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static bool scaled, created, receiving, bound, mirror, flip;
+static struct BitBuf init, segments[SLOTS];
+static unsigned sequence, available;
+static time_t expires;
+
+static time_t now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec;
+}
+
+static int set_output(bool m, bool f)
+{
+    ot_vpss_chn_attr ch = {
+        .width = HLS_WIDTH, .height = HLS_HEIGHT,
+        .mirror_en = m, .flip_en = f, .chn_mode = OT_VPSS_CHN_MODE_USER,
+        .pixel_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
+        .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
+        .compress_mode = OT_COMPRESS_MODE_NONE,
+        .frame_rate = {app_config.mp4_fps, HLS_FPS}
+    };
+    return ss_mpi_vpss_set_chn_attr(0, 2, &ch);
+}
+
+int v5_hls_orientation(bool m, bool f)
+{
+    pthread_mutex_lock(&lock);
+    int rc = scaled ? set_output(m, f) : 0;
+    if (!rc) {
+        mirror = m;
+        flip = f;
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
+#define CALL(fn) do { int rc = (fn); if (rc) { \
+    HAL_DANGER("hls", "%s failed (%#x)\n", #fn, (unsigned)rc); return -1; \
+} } while (0)
+
+static int start(void)
+{
+    ot_venc_chn_attr attr = {
+        .venc_attr = { .type = OT_PT_H264, .max_pic_width = HLS_WIDTH,
+            .max_pic_height = HLS_HEIGHT, .buf_size = HLS_WIDTH * HLS_HEIGHT,
+            .profile = 1, .h264_attr.frame_buf_ratio = 100,
+            .pic_width = HLS_WIDTH, .pic_height = HLS_HEIGHT, .is_by_frame = TD_TRUE },
+        .rc_attr = { .rc_mode = OT_VENC_RC_MODE_H264_VBR,
+            .h264_vbr = { .gop = HLS_FPS, .stats_time = 2,
+                .src_frame_rate = HLS_FPS, .dst_frame_rate = HLS_FPS,
+                .max_bit_rate = 1500 } },
+        .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
+    };
+    CALL(set_output(mirror, flip));
+    CALL(ss_mpi_vpss_enable_chn(0, 2));
+    scaled = true;
+    CALL(ss_mpi_venc_create_chn(1, &attr));
+    created = true;
+    ot_venc_start_param param = {.recv_pic_num = -1};
+    CALL(ss_mpi_venc_start_chn(1, &param));
+    receiving = true;
+    CALL(ss_mpi_sys_bind(&output, &encoder));
+    bound = true;
+    return ss_mpi_venc_get_fd(1);
+}
+
+static void stop(void)
+{
+    if (bound && ss_mpi_sys_unbind(&output, &encoder))
+        HAL_DANGER("hls", "Failed to unbind preview\n");
+    if (receiving && ss_mpi_venc_stop_chn(1))
+        HAL_DANGER("hls", "Failed to stop preview\n");
+    if (created && ss_mpi_venc_destroy_chn(1))
+        HAL_DANGER("hls", "Failed to destroy preview\n");
+    if (scaled && ss_mpi_vpss_disable_chn(0, 2))
+        HAL_DANGER("hls", "Failed to disable scaling\n");
+    bound = receiving = created = scaled = false;
+    free(init.buf);
+    init = (struct BitBuf){0};
+    for (unsigned i = 0; i < SLOTS; ++i) {
+        free(segments[i].buf);
+        segments[i] = (struct BitBuf){0};
+    }
+    available = 0;
+    expires = 0;
+    pthread_cond_broadcast(&ready);
+}
+
+struct mux {
+    char sps[256], pps[256];
+    unsigned sps_len, pps_len, frames;
+    struct BitBuf data;
+    struct SampleInfo samples[HLS_FPS];
+    uint64_t ticks;
+};
+
+/* A VENC pack can contain several NALs. Store one length-prefixed sample
+ * per picture, moving the parameter sets to the initialization segment. */
+static int append(struct mux *m, const unsigned char *buf, unsigned len, bool *idr)
+{
+    unsigned off = nal_find_startcode(buf, 0, len);
+    if (off == len) return -1;
+    while (off < len) {
+        unsigned start = off + (buf[off + 2] == 1 ? 3 : 4);
+        off = nal_find_startcode(buf, start, len);
+        unsigned size = off - start;
+        if (!size) return -1;
+        const char *nal = (const char *)buf + start;
+        unsigned type = nal[0] & 31;
+        if (type == NalUnitType_SPS) {
+            if (size < 4 || size > sizeof(m->sps)) return -1;
+            memcpy(m->sps, nal, m->sps_len = size);
+        } else if (type == NalUnitType_PPS) {
+            if (size > sizeof(m->pps)) return -1;
+            memcpy(m->pps, nal, m->pps_len = size);
+        } else if (type == NalUnitType_CodedSliceNonIdr || type == NalUnitType_CodedSliceIdr) {
+            if (type == NalUnitType_CodedSliceIdr) *idr = true;
+            if (size > MAX_BYTES - 4 || m->data.offset > MAX_BYTES - 4 - size ||
+                put_u32_be(&m->data, size) || put(&m->data, nal, size)) return -1;
+        }
+    }
+    return 0;
+}
+
+static int publish(struct mux *m)
+{
+    struct MoofPositions pos;
+    struct BitBuf fragment = {0};
+    unsigned bytes = m->data.offset;
+    if (write_moof(&pos, &fragment, sequence + 1, 0, m->ticks, 90000 / HLS_FPS,
+                   m->samples, m->frames, NULL, 0) ||
+        put_u32_be(&fragment, bytes + 8) || put_str4(&fragment, "mdat") ||
+        put(&fragment, m->data.buf, bytes)) {
+        free(fragment.buf);
+        return -1;
+    }
+    pthread_mutex_lock(&lock);
+    if (!available) {
+        struct MoovInfo info = {
+            .width = HLS_WIDTH, .height = HLS_HEIGHT, .timescale = 90000,
+            .horizontal_resolution = 0x00480000, .vertical_resolution = 0x00480000,
+            .sps = m->sps, .sps_length = m->sps_len, .pps = m->pps, .pps_length = m->pps_len,
+            .profile_idc = m->sps[1], .level_idc = m->sps[3]
+        };
+        if (!m->sps_len || !m->pps_len || write_header(&init, &info)) {
+            pthread_mutex_unlock(&lock);
+            free(fragment.buf);
+            return -1;
+        }
+    }
+    struct BitBuf *slot = &segments[sequence++ % SLOTS];
+    free(slot->buf);
+    *slot = fragment;
+    if (available < SLOTS) ++available;
+    pthread_cond_broadcast(&ready);
+    pthread_mutex_unlock(&lock);
+    m->ticks += 90000;
+    m->frames = m->data.offset = 0;
+    return 0;
+}
+
+static int read_frame(struct mux *m)
+{
+    ot_venc_chn_status status;
+    ot_venc_pack pack[64];
+    CALL(ss_mpi_venc_query_status(1, &status));
+    if (!status.cur_packs || status.cur_packs > 64) return -1;
+    ot_venc_stream stream = {.pack = pack, .pack_cnt = status.cur_packs};
+    CALL(ss_mpi_venc_get_stream(1, &stream, 500));
+    bool idr = false, valid = true;
+    unsigned start = m->data.offset;
+    for (unsigned i = 0; i < stream.pack_cnt; i++) {
+        const ot_venc_pack *p = &pack[i];
+        if (!p->addr || p->offset >= p->len ||
+            append(m, p->addr + p->offset, p->len - p->offset, &idr)) {
+            valid = false;
+            break;
+        }
+    }
+    CALL(ss_mpi_venc_release_stream(1, &stream));
+    if (!valid || m->data.offset == start) return -1;
+    if (!m->frames && !idr) {
+        m->data.offset = 0;
+        return 0;
+    }
+    m->samples[m->frames++] = (struct SampleInfo){
+        .size = m->data.offset - start, .duration = 90000 / HLS_FPS, .flags = idr ? 0 : 65536
+    };
+    return m->frames == HLS_FPS ? publish(m) : 0;
+}
+
+void *v5_hls_run(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&lock);
+    while (keepRunning) {
+        if (now() >= expires) {
+            pthread_mutex_unlock(&lock);
+            usleep(100000);
+            pthread_mutex_lock(&lock);
+            continue;
+        }
+        struct mux mux = {0};
+        struct pollfd fd = { .fd = start(), .events = POLLIN };
+        while (fd.fd >= 0 && keepRunning && now() < expires) {
+            pthread_mutex_unlock(&lock);
+            int rc = poll(&fd, 1, 2500);
+            bool failed = rc < 0 && errno == EINTR ? false :
+                rc <= 0 || !(fd.revents & POLLIN) || read_frame(&mux);
+            pthread_mutex_lock(&lock);
+            if (failed) {
+                HAL_DANGER("hls", "AVC preview interrupted after %u frames\n", mux.frames);
+                break;
+            }
+        }
+        free(mux.data.buf);
+        stop();
+    }
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+
+static int playlist(struct BitBuf *body)
+{
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 5;
+    expires = now() + 15;
+    while (keepRunning && expires && !available)
+        if (pthread_cond_timedwait(&ready, &lock, &deadline)) break;
+    if (!available) return 503;
+    char text[512];
+    unsigned first = sequence - (available > WINDOW ? WINDOW : available);
+    int len = snprintf(text, sizeof(text),
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n"
+        "#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MEDIA-SEQUENCE:%u\n"
+        "#EXT-X-MAP:URI=\"/hls/init.mp4\"\n", first);
+    for (unsigned i = first; i < sequence; ++i)
+        len += snprintf(text + len, sizeof(text) - len, "#EXTINF:1.000,\n/hls/%u.m4s\n", i);
+    return put(body, text, len) ? 503 : 0;
+}
+
+/* Return a private copy. Socket backpressure never holds the encoder. */
+int v5_hls_get(const char *uri, struct BitBuf *body, const char **mime)
+{
+    int rc = 404;
+    pthread_mutex_lock(&lock);
+    if (!strcmp(uri, "/live.m3u8")) {
+        *mime = "application/vnd.apple.mpegurl";
+        rc = playlist(body);
+    } else if (available) {
+        const struct BitBuf *part = NULL;
+        if (!strcmp(uri, "/hls/init.mp4")) {
+            part = &init;
+        } else if (!strncmp(uri, "/hls/", 5) && uri[5] >= '0' && uri[5] <= '9') {
+            char *end;
+            unsigned long i = strtoul(uri + 5, &end, 10);
+            if (!strcmp(end, ".m4s") && i >= sequence - available && i < sequence)
+                part = &segments[i % SLOTS];
+        }
+        *mime = "video/mp4";
+        if (part) rc = put(body, part->buf, part->offset) ? 503 : 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+#endif
