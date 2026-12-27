@@ -20,6 +20,33 @@ where \[ENCODED_CREDENTIALS\] is a string representing a Base64-encoded string f
 
 ### System Management
 
+#### `/api/settings`
+
+Available when `GET /api/status` advertises `video_settings: true` (Hi3519DV500).
+`GET` returns the active encoder and orientation settings. The response also
+indicates whether they match the last saved configuration, whether the
+configuration is on a RAM filesystem and whether writes are enabled.
+
+```json
+{"bitrate":20000,"gop":60,"mirror":false,"flip":false,"saved":true,"volatile":true,"writable":true,"error":""}
+```
+
+Send all five fields in a single `POST` to the same URL with HTTP Basic
+authentication, `X-Divinus: 1` and `Content-Type: application/x-www-form-urlencoded`.
+Local authentication bypass must be disabled.
+
+```text
+action=save&bitrate=20000&gop=60&mirror=false&flip=false
+```
+
+Use `action=apply` for a temporary change or `action=save` to apply and
+atomically replace the active YAML. The VBR ceiling accepts 32–100000 kbps
+and the GOP accepts 1–65536 frames, subject to driver support. Both flags
+accept `true` or `false`. A successful request returns the current values.
+Invalid forms return 400, missing credentials 401, and disallowed writes
+403. Driver and file errors return 500 with an error message. Generic
+query-string writes and commands on this backend return 501.
+
 #### `/api/cmd`
 
 Calls various integrated commands.

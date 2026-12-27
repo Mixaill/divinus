@@ -4,6 +4,12 @@ const char *appconf_paths[] = {"./divinus.yaml", "/etc/divinus.yaml", NULL};
 
 struct AppConfig app_config;
 
+#ifdef DIVINUS_HISI_V5
+/* Save to the file actually selected at startup, even if a higher-priority
+ * divinus.yaml appears later. Resolve symlinks before atomic replacement. */
+char app_config_path[PATH_MAX];
+#endif
+
 static inline void app_config_open(FILE **file, const char *flags) {
     const char **path = appconf_paths;
     char conf_path[PATH_MAX], exe_path[PATH_MAX];
@@ -297,6 +303,14 @@ enum ConfigError app_config_parse(void) {
 
     FILE *file;
     app_config_open(&file, "r");
+#ifdef DIVINUS_HISI_V5
+    char fd_path[64];
+    app_config_path[0] = 0;
+    if (file) {
+        snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fileno(file));
+        if (!realpath(fd_path, app_config_path)) app_config_path[0] = 0;
+    }
+#endif
     if (!open_config(&ini, &file))  {
         printf("Can't find config divinus.yaml in:\n"
             "    ./divinus.yaml\n    /etc/divinus.yaml\n");

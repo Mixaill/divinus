@@ -121,6 +121,9 @@ struct AppConfig {
 };
 
 extern struct AppConfig app_config;
+#ifdef DIVINUS_HISI_V5
+extern char app_config_path[PATH_MAX];
+#endif
 enum ConfigError app_config_parse(void);
 void app_config_restore(void);
 int app_config_save(void);

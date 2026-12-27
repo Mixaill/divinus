@@ -1,0 +1,100 @@
+#include "check.h"
+#include "app_config.h"
+#include "hal/hisi/v5_settings.h"
+#include <sys/stat.h>
+
+char app_config_path[PATH_MAX] = "divinus.yaml";
+struct AppConfig app_config = {.mp4_bitrate = 20000, .mp4_gop = 60};
+static struct v5_settings active = {.bitrate = 20000, .gop = 60};
+static bool fail_driver, fail_rename;
+static unsigned calls;
+
+int __real_rename(const char *from, const char *to);
+int __wrap_rename(const char *from, const char *to)
+{
+    return fail_rename ? -1 : __real_rename(from, to);
+}
+
+enum v5_result v5_update_video(const struct v5_settings *s)
+{
+    calls++;
+    if (fail_driver) return V5_DRIVER_ERROR;
+    active = *s;
+    return V5_OK;
+}
+
+static void fixture(const char *text)
+{
+    FILE *f = fopen(app_config_path, "w");
+    if (!f) abort();
+    CHECK(fputs(text, f) >= 0);
+    CHECK(!fclose(f));
+}
+
+static void verify(const char *expected)
+{
+    char buf[1024] = {0};
+    FILE *f = fopen(app_config_path, "r");
+    if (!f) abort();
+    CHECK(fread(buf, 1, sizeof(buf) - 1, f) == strlen(expected));
+    CHECK(!fclose(f));
+    CHECK(!strcmp(buf, expected));
+}
+
+#define POST(fields) v5_settings_write((char[]){fields})
+#define APPLY "action=apply&mirror=true&flip=false&gop=45&bitrate=18000"
+#define SAVE "action=save&flip=true&bitrate=19000&gop=50&mirror=false"
+#define EXTRA "audio:\n  bitrate: 128\n# keep this line\nsystem:\n  web_whitelist:\n    - 192.0.2.1/32\n"
+#define ISP "isp:\n  mirror: false\n  flip: false\n"
+#define VIDEO "mp4:\n  gop: 60  # interval\n  bitrate: 20000\n"
+
+int main(void)
+{
+    fixture(EXTRA ISP VIDEO);
+    CHECK(v5_settings_saved());
+    CHECK(POST("") == V5_INVALID);
+    CHECK(POST("action=save") == V5_INVALID);
+    CHECK(POST(SAVE "&fps=25") == V5_INVALID);
+    CHECK(POST(SAVE "&gop=12") == V5_INVALID);
+    CHECK(POST(APPLY "&") == V5_INVALID);
+    CHECK(POST("action=apply&mirror=1&flip=false&gop=1&bitrate=32") == V5_INVALID);
+    CHECK(POST("action=save&mirror=true&flip=true&gop=65537&bitrate=32") == V5_INVALID);
+    CHECK(POST("action=save&mirror=true&flip=true&gop=1&bitrate=100001") == V5_INVALID);
+    CHECK(POST("action=save&mirror=true&flip=true&gop=1&bitrate=32.1") == V5_INVALID);
+    CHECK(POST("action=save&mirror=true&flip=true&gop=-1&bitrate=32") == V5_INVALID);
+    CHECK(POST("action=save&mirror=true&flip=true&gop=1&bitrate=999999999999999999999") == V5_INVALID);
+    CHECK(calls == 0);
+    CHECK(POST(APPLY) == V5_OK);
+    CHECK(!v5_settings_saved() && active.gop == 45 && active.mirror);
+    verify(EXTRA ISP VIDEO);
+
+    fail_driver = true;
+    CHECK(POST(SAVE) == V5_DRIVER_ERROR);
+    CHECK(app_config.mp4_gop == 45 && !v5_settings_saved());
+    verify(EXTRA ISP VIDEO);
+    fail_driver = false;
+    fail_rename = true;
+    CHECK(POST(SAVE) == V5_IO_ERROR);
+    CHECK(calls == 4 && active.gop == 45 && app_config.mp4_bitrate == 18000);
+    verify(EXTRA ISP VIDEO);
+    fail_rename = false;
+    CHECK(POST(SAVE) == V5_OK);
+    CHECK(v5_settings_saved() && active.flip && !active.mirror && app_config.mp4_gop == 50);
+    verify(EXTRA "isp:\n  mirror: false\n  flip: true\nmp4:\n  gop: 50  # interval\n  bitrate: 19000\n");
+    struct stat st;
+    CHECK(!stat(app_config_path, &st) && (st.st_mode & 0777) == 0600);
+    CHECK(access("divinus.yaml.bak", F_OK) == -1);
+
+    fixture(ISP VIDEO "  gop: 10\n");
+    CHECK(POST(SAVE) == V5_IO_ERROR);
+    verify(ISP VIDEO "  gop: 10\n");
+    fixture(ISP "mp4:\n  bitrate: 20000");
+    CHECK(POST(SAVE) == V5_OK);
+    verify("isp:\n  mirror: false\n  flip: true\nmp4:\n  bitrate: 19000\n  gop: 50\n");
+    CHECK(POST("action=apply&mirror=true&flip=false&gop=1&bitrate=32") == V5_OK);
+    CHECK(POST("action=apply&mirror=true&flip=false&gop=65536&bitrate=100000") == V5_OK);
+    CHECK(!v5_settings_saved());
+    CHECK(POST("action=apply&flip=true&bitrate=19000&gop=50&mirror=false") == V5_OK);
+    CHECK(v5_settings_saved());
+    CHECK_DONE();
+}

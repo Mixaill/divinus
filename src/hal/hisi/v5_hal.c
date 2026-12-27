@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include "v5_raw.h"
+#include "v5_settings.h"
 #include "ot_mipi_rx.h"
 #include "ot_sns_ctrl.h"
 #include "ss_mpi_ae.h"
@@ -49,7 +50,7 @@ static struct {
     int rx;
     bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
     bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
-    bool input_link, encoder, receiving, output_link, streaming;
+    bool input_link, encoder, receiving, output_link, streaming, ready;
     pthread_t isp_tid, video_tid;
 } state = { .rx = -1 };
 
@@ -367,6 +368,49 @@ static int encoder_init(const struct AppConfig *cfg)
     return 0;
 }
 
+/* Change only fields supported on the running H.265 VBR channel. Keep
+ * the VI, ISP, VPSS and encoder bindings in place for existing clients. */
+enum v5_result v5_update_video(const struct v5_settings *next)
+{
+    ot_venc_chn_attr enc, check_enc;
+    ot_vpss_chn_attr out, check_out;
+    enum v5_result result = V5_DRIVER_ERROR;
+    pthread_mutex_lock(&encoder_lock);
+    if (!state.ready || !keepRunning ||
+        ss_mpi_venc_get_chn_attr(0, &enc) || ss_mpi_vpss_get_chn_attr(0, 0, &out) ||
+        enc.rc_attr.rc_mode != OT_VENC_RC_MODE_H265_VBR)
+        goto done;
+
+    ot_venc_chn_attr prev_enc = enc;
+    ot_vpss_chn_attr prev_out = out;
+    bool video = enc.rc_attr.h265_vbr.gop != next->gop ||
+                 enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate;
+    bool image = out.mirror_en != next->mirror || out.flip_en != next->flip;
+    enc.rc_attr.h265_vbr.gop = next->gop;
+    enc.rc_attr.h265_vbr.max_bit_rate = next->bitrate;
+    out.mirror_en = next->mirror;
+    out.flip_en = next->flip;
+
+    if (video && ss_mpi_venc_set_chn_attr(0, &enc)) goto done;
+    if (image && ss_mpi_vpss_set_chn_attr(0, 0, &out)) goto undo_video;
+    if (ss_mpi_venc_get_chn_attr(0, &check_enc) ||
+        ss_mpi_vpss_get_chn_attr(0, 0, &check_out) ||
+        check_enc.rc_attr.h265_vbr.gop != next->gop ||
+        check_enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate ||
+        check_out.mirror_en != next->mirror || check_out.flip_en != next->flip) {
+        if (image && ss_mpi_vpss_set_chn_attr(0, 0, &prev_out)) result = V5_ROLLBACK_ERROR;
+        goto undo_video;
+    }
+    result = V5_OK;
+    goto done;
+
+undo_video:
+    if (video && ss_mpi_venc_set_chn_attr(0, &prev_enc)) result = V5_ROLLBACK_ERROR;
+done:
+    pthread_mutex_unlock(&encoder_lock);
+    return result;
+}
+
 void v5_video_request_idr(void)
 {
     pthread_mutex_lock(&encoder_lock);
@@ -474,6 +518,9 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
     HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u H265 VBR %u kbps GOP %u sensor=%s lane=%u\n",
         state.profile->bits, cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop,
         state.profile->object, state.profile->rate);
+    pthread_mutex_lock(&encoder_lock);
+    state.ready = true;
+    pthread_mutex_unlock(&encoder_lock);
     return 0;
 }
 
@@ -490,6 +537,7 @@ int v5_stop(void)
     keepRunning = 0;
     DROP(streaming, pthread_join(state.video_tid, NULL));
     pthread_mutex_lock(&encoder_lock);
+    state.ready = false;
     DROP(output_link, ss_mpi_sys_unbind(&vpss, &venc));
     DROP(receiving, ss_mpi_venc_stop_chn(0));
     DROP(encoder, ss_mpi_venc_destroy_chn(0));

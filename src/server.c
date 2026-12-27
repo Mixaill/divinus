@@ -1,7 +1,11 @@
 #include "server.h"
 #include <math.h>
+#ifdef DIVINUS_HISI_V5
+#include "hal/hisi/v5_settings.h"
+#endif
 
 #define HTTP_MAX_CLIENTS 50
+#define HTTP_MAX_HEADERS 32
 #define HTTP_MIN_BUF_SIZE 4096
 #define HTTP_MAX_BUF_SIZE (4 * 1024 * 1024)
 
@@ -52,7 +56,7 @@ const http_error_t http_errors[] = {
     {500, "Internal Server Error", "An invalid operation was caught on this request."},
     {501, "Not Implemented", "The server does not support the functionality."}
 };
-http_header_t http_headers[17] = {{"\0", "\0"}};
+http_header_t http_headers[HTTP_MAX_HEADERS + 1] = {{"\0", "\0"}};
 
 int server_fd = -1;
 pthread_t server_thread_id;
@@ -593,7 +597,7 @@ grant_access:
     /* Entries from the previous request still point into its freed buffer */
     memset(http_headers, 0, sizeof(http_headers));
     http_header_t *h = http_headers;
-    while (h < http_headers + 16) {
+    while (h < http_headers + HTTP_MAX_HEADERS) {
         char *k, *v, *e;
         if (!(k = strtok_r(NULL, "\r\n: \t", &state)))
             break;
@@ -646,6 +650,46 @@ static bool cross_site_request(void) {
     if (!from) from = request_header("Referer");
     return from && names_another_host(from, request_header("Host"));
 }
+
+#ifdef DIVINUS_HISI_V5
+static void video_settings(http_request_t *req)
+{
+    char response[768];
+    bool writable = app_config.web_enable_auth && !app_config.web_auth_skiplocal &&
+                    *app_config.web_auth_user && *app_config.web_auth_pass;
+    enum v5_result rc = V5_OK;
+    if (EQUALS(req->method, "POST")) {
+        const char *header = request_header("X-Divinus");
+        if (!writable || !header || strcmp(header, "1")) {
+            send_http_error(req->clntFd, 403);
+            return;
+        }
+        if (req->paysize <= 0 || req->paysize > 160 ||
+            req->total - req->header_len != req->paysize ||
+            memchr(req->payload, 0, req->paysize))
+            rc = V5_INVALID;
+        else
+            rc = v5_settings_write(req->payload);
+    }
+
+    const char *status = rc == V5_OK ? "200 OK" :
+                         rc == V5_INVALID ? "400 Bad Request" : "500 Internal Server Error";
+    const char *error = rc == V5_INVALID ? "Invalid video settings" :
+                        rc == V5_IO_ERROR ? "Cannot save the configuration file" :
+                        rc == V5_DRIVER_ERROR ? "Camera rejected the settings" :
+                        rc == V5_ROLLBACK_ERROR ? "Rollback failed. Check camera state." : "";
+    int n = snprintf(response, sizeof(response),
+        "HTTP/1.1 %s\r\nContent-Type: application/json;charset=UTF-8\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "{\"bitrate\":%u,\"gop\":%u,\"mirror\":%s,\"flip\":%s,\"saved\":%s,"
+        "\"volatile\":%s,\"writable\":%s,\"error\":\"%s\"}",
+        status, app_config.mp4_bitrate, app_config.mp4_gop,
+        app_config.mirror ? "true" : "false", app_config.flip ? "true" : "false",
+        v5_settings_saved() ? "true" : "false", v5_settings_volatile() ? "true" : "false",
+        writable ? "true" : "false", error);
+    send_and_close(req->clntFd, response, n);
+}
+#endif
 
 void respond_request(http_request_t *req) {
     char response[8192] = {0};
@@ -774,8 +818,11 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
-    /* Generic live reconfiguration tears down channels that the DV500
-     * media layer does not own. Keep the fixed profile and its preview. */
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/settings") && !req->query) {
+        video_settings(req);
+        return;
+    }
+    /* Generic reconfiguration would tear down the DV500 pipeline. */
     if (plat == HAL_PLATFORM_V5 && (EQUALS(req->uri, "/exit") ||
         (STARTS_WITH(req->uri, "/api/") &&
          (req->query || !EQUALS(req->method, "GET"))))) {
@@ -1645,6 +1692,9 @@ void respond_request(http_request_t *req) {
             "Connection: close\r\n"
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
+#ifdef DIVINUS_HISI_V5
+            "\"video_settings\":true,"
+#endif
             "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,
             memory, sensor, temperature, uptime);

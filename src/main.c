@@ -167,7 +167,8 @@ int main(int argc, char *argv[]) {
     if (app_config.watchdog)
         watchdog_stop();
 
-    if (!graceful)
+    /* V5 saves are committed atomically. A generic .bak may be stale. */
+    if (!graceful && plat != HAL_PLATFORM_V5)
         app_config_restore();
 
     if (graceful) {
