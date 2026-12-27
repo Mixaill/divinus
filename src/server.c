@@ -119,7 +119,8 @@ int sendv_to_client(int i, struct iovec *iov, int iovcnt) {
     if (fd < 0) return -1;
 
     for (int attempts = 0; attempts < 4; attempts++) {
-        ssize_t n = writev(fd, iov, iovcnt);
+        struct msghdr msg = { .msg_iov = iov, .msg_iovlen = iovcnt };
+        ssize_t n = sendmsg(fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n > 0) {
             while (n > 0 && iovcnt > 0) {
                 if (n >= iov[0].iov_len) {
@@ -236,13 +237,23 @@ char any_http_audio(void) {
     return any;
 }
 
-char any_http_mp4(void) {
+static char has_stream(enum StreamType type) {
     char any = 0;
     pthread_mutex_lock(&client_fds_mutex);
     for (unsigned int i = 0; i < HTTP_MAX_CLIENTS; ++i)
-        if (client_fds[i].sockFd >= 0 && client_fds[i].type == STREAM_MP4) { any = 1; break; }
+        if (client_fds[i].sockFd >= 0 && client_fds[i].type == type) { any = 1; break; }
     pthread_mutex_unlock(&client_fds_mutex);
     return any;
+}
+
+char any_http_mp4(void) { return has_stream(STREAM_MP4); }
+char any_http_mjpeg(void) { return has_stream(STREAM_MJPEG); }
+
+void close_mjpeg_clients(void) {
+    pthread_mutex_lock(&client_fds_mutex);
+    for (unsigned i = 0; i < HTTP_MAX_CLIENTS; ++i)
+        if (client_fds[i].type == STREAM_MJPEG) free_client(i);
+    pthread_mutex_unlock(&client_fds_mutex);
 }
 
 void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
@@ -421,23 +432,15 @@ void send_pcm_to_client(hal_audframe *frame) {
 }
 
 void send_mjpeg_to_client(char index, char *buf, ssize_t size) {
-    static char prefix_buf[128];
-    ssize_t prefix_size = sprintf(prefix_buf,
-        "--boundarydonotcross\r\n"
-        "Content-Type:image/jpeg\r\n"
-        "Content-Length: %lu\r\n\r\n", size);
-    buf[size++] = '\r';
-    buf[size++] = '\n';
-
+    (void)index;
+    char prefix[128];
+    int length = snprintf(prefix, sizeof(prefix),
+        "--boundarydonotcross\r\nContent-Type: image/jpeg\r\nContent-Length: %zd\r\n\r\n", size);
     pthread_mutex_lock(&client_fds_mutex);
     for (unsigned int i = 0; i < HTTP_MAX_CLIENTS; ++i) {
-        if (client_fds[i].sockFd < 0) continue;
-        if (client_fds[i].type != STREAM_MJPEG) continue;
-
-        if (send_to_client(i, prefix_buf, prefix_size) < 0)
-            continue; // send <SIZE>\r\n
-        if (send_to_client(i, buf, size) < 0)
-            continue; // send <DATA>\r\n
+        if (client_fds[i].sockFd < 0 || client_fds[i].type != STREAM_MJPEG) continue;
+        struct iovec parts[] = {{prefix, length}, {buf, size}, {"\r\n", 2}};
+        sendv_to_client(i, parts, 3);
     }
     pthread_mutex_unlock(&client_fds_mutex);
 }
@@ -938,21 +941,22 @@ void respond_request(http_request_t *req) {
         return;
     }
 
-    if (app_config.mjpeg_enable && EQUALS(req->uri, "/mjpeg")) {
+    if (app_config.mjpeg_enable && (EQUALS(req->uri, "/mjpeg") || EQUALS(req->uri, "/mjpg"))) {
         respLen = sprintf(response,
             "HTTP/1.0 200 OK\r\n"
             "Cache-Control: no-cache\r\n"
             "Pragma: no-cache\r\n"
             "Connection: close\r\n"
             "Content-Type: multipart/x-mixed-replace; boundary=boundarydonotcross\r\n\r\n");
-        send_to_fd(req->clntFd, response, respLen);
         pthread_mutex_lock(&client_fds_mutex);
-        for (uint32_t i = 0; i < HTTP_MAX_CLIENTS; ++i)
-            if (client_fds[i].sockFd < 0) {
-                client_fds[i].sockFd = req->clntFd;
-                client_fds[i].type = STREAM_MJPEG;
-                break;
-            }
+        unsigned slot = 0;
+        while (slot < HTTP_MAX_CLIENTS && client_fds[slot].sockFd >= 0) ++slot;
+        if (slot < HTTP_MAX_CLIENTS && !send_to_fd(req->clntFd, response, respLen)) {
+            client_fds[slot].sockFd = req->clntFd;
+            client_fds[slot].type = STREAM_MJPEG;
+        } else {
+            close_socket_fd(req->clntFd);
+        }
         pthread_mutex_unlock(&client_fds_mutex);
         return;
     }

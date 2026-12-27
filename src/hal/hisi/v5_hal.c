@@ -11,6 +11,7 @@
 #include "v5_raw.h"
 #include "v5_settings.h"
 #include "v5_snapshot.h"
+#include "v5_mjpeg.h"
 #include "ot_mipi_rx.h"
 #include "ot_sns_ctrl.h"
 #include "ss_mpi_ae.h"
@@ -52,7 +53,8 @@ static struct {
     bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
     bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
     bool input_link, encoder, receiving, output_link, streaming, ready;
-    pthread_t isp_tid, video_tid;
+    bool preview;
+    pthread_t isp_tid, video_tid, mjpeg_tid;
 } state = { .rx = -1 };
 
 void v5_system_identify(void)
@@ -118,7 +120,10 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
-        cfg->audio_enable || cfg->mjpeg_enable ||
+        cfg->audio_enable ||
+        (cfg->mjpeg_enable && (cfg->mjpeg_width > WIDTH || cfg->mjpeg_height > HEIGHT ||
+            ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || cfg->mjpeg_fps > cfg->mp4_fps ||
+            cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||
         (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
         cfg->osd_enable || cfg->http_post_enable ||
         (cfg->night_mode_enable && (cfg->ir_cut_pin1 != 73 || cfg->ir_cut_pin2 != 72 ||
@@ -186,6 +191,12 @@ static int system_init(void)
         pools.max_pool_cnt = 2;
         pools.common_pool[1].blk_size = WIDTH * HEIGHT * 2;
         pools.common_pool[1].blk_cnt = 4;
+    }
+    if (app_config.mjpeg_enable && app_config.web_port) {
+        unsigned i = pools.max_pool_cnt++;
+        pools.common_pool[i].blk_size = ((app_config.mjpeg_width + 63) & ~63U) *
+                                       ((app_config.mjpeg_height + 15) & ~15U) * 3 / 2;
+        pools.common_pool[i].blk_cnt = 4;
     }
     ot_vi_vpss_mode mode = { .mode = {OT_VI_ONLINE_VPSS_ONLINE} };
     TRY(ss_mpi_vb_set_cfg(&pools));
@@ -401,7 +412,8 @@ enum v5_result v5_update_video(const struct v5_settings *next)
         ss_mpi_vpss_get_chn_attr(0, 0, &check_out) ||
         check_enc.rc_attr.h265_vbr.gop != next->gop ||
         check_enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate ||
-        check_out.mirror_en != next->mirror || check_out.flip_en != next->flip) {
+        check_out.mirror_en != next->mirror || check_out.flip_en != next->flip ||
+        (image && state.preview && v5_mjpeg_orientation(next->mirror, next->flip))) {
         if (image && ss_mpi_vpss_set_chn_attr(0, 0, &prev_out)) result = V5_ROLLBACK_ERROR;
         goto undo_video;
     }
@@ -534,6 +546,14 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         HAL_ERROR("v5", "Failed to start IMX585 pipeline\n");
     }
     state.streaming = true;
+    if (cfg->mjpeg_enable && cfg->web_port) {
+        if (v5_mjpeg_orientation(cfg->mirror, cfg->flip) ||
+            launch(&state.mjpeg_tid, cfg->venc_stream_thread_stack_size, v5_mjpeg_run)) {
+            v5_stop();
+            HAL_ERROR("v5", "Cannot start preview thread\n");
+        }
+        state.preview = true;
+    }
     strcpy(sensor, "imx585");
     HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u H265 VBR %u kbps GOP %u sensor=%s lane=%u\n",
         state.profile->bits, cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop,
@@ -556,6 +576,7 @@ int v5_stop(void)
     unsigned int zero = 0;
     keepRunning = 0;
     DROP(streaming, pthread_join(state.video_tid, NULL));
+    DROP(preview, pthread_join(state.mjpeg_tid, NULL));
     pthread_mutex_lock(&encoder_lock);
     state.ready = false;
     DROP(output_link, ss_mpi_sys_unbind(&vpss, &venc));

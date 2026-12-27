@@ -24,6 +24,25 @@ static int copy_plane(const ot_video_frame *f, int plane, unsigned width,
     return ss_mpi_sys_munmap(base, bytes);
 }
 
+int v5_copy_yuv(int chn, unsigned char *nv21, unsigned width, unsigned height)
+{
+    ot_video_frame_info frame = {0};
+    int rc = ss_mpi_vpss_get_chn_frame(0, chn, &frame, 1000);
+    if (rc) {
+        HAL_DANGER("v5", "VPSS frame timed out (%#x)\n", (unsigned)rc);
+    } else {
+        const ot_video_frame *f = &frame.video_frame;
+        rc = f->width != width || f->height != height ||
+             f->pixel_format != OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420 ||
+             f->video_format != OT_VIDEO_FORMAT_LINEAR ||
+             f->compress_mode != OT_COMPRESS_MODE_NONE ||
+             copy_plane(f, 0, width, height, nv21) ||
+             copy_plane(f, 1, width, height / 2, nv21 + width * height);
+        if (ss_mpi_vpss_release_chn_frame(0, chn, &frame)) rc = -1;
+    }
+    return rc;
+}
+
 int v5_snapshot_copy(unsigned char *nv21, unsigned width, unsigned height)
 {
     if (!nv21 || !width || !height || width > 3840 || height > 2160 ||
@@ -35,20 +54,7 @@ int v5_snapshot_copy(unsigned char *nv21, unsigned width, unsigned height)
     ch.depth = 1;
     if (ss_mpi_vpss_set_chn_attr(0, 0, &ch))
         HAL_ERROR("v5", "Cannot enable VPSS snapshot\n");
-    ot_video_frame_info frame = {0};
-    int rc = ss_mpi_vpss_get_chn_frame(0, 0, &frame, 1000);
-    if (rc) {
-        HAL_DANGER("v5", "VPSS snapshot timed out (%#x)\n", (unsigned)rc);
-    } else {
-        const ot_video_frame *f = &frame.video_frame;
-        rc = f->width != width || f->height != height ||
-             f->pixel_format != OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420 ||
-             f->video_format != OT_VIDEO_FORMAT_LINEAR ||
-             f->compress_mode != OT_COMPRESS_MODE_NONE ||
-             copy_plane(f, 0, width, height, nv21) ||
-             copy_plane(f, 1, width, height / 2, nv21 + width * height);
-        if (ss_mpi_vpss_release_chn_frame(0, 0, &frame)) rc = -1;
-    }
+    int rc = v5_copy_yuv(0, nv21, width, height);
     if (ss_mpi_vpss_set_chn_attr(0, 0, &saved))
         HAL_ERROR("v5", "Cannot restore VPSS depth\n");
     return rc;

@@ -40,5 +40,7 @@ void send_h26x_to_client(char index, hal_vidstream *stream);
 void send_mp3_to_client(char *buf, ssize_t size);
 char any_http_audio(void);
 char any_http_mp4(void);
+char any_http_mjpeg(void);
+void close_mjpeg_clients(void);
 void send_mp4_to_client(char index, hal_vidstream *stream, char isH265);
 void send_pcm_to_client(hal_audframe *frame);

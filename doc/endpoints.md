@@ -361,7 +361,9 @@ is enabled, and 503 if capture or encoding fails.
 
 ### `/mjpeg`
 
-Continuous MJPEG stream.
+Continuous MJPEG stream. `/mjpg` is an alias for `/mjpeg`. Each part
+has a JPEG content type and an explicit byte count. Close the connection
+to stop receiving frames.
 
 **Response**: multipart/x-mixed-replace stream
 
