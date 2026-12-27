@@ -414,9 +414,11 @@ Available when `GET /api/status` advertises `webrtc: true`. Use same-origin
 authenticated POST with `X-Divinus: 1` and a plain text body under 4096 bytes.
 This is the signaling protocol used by the built-in Live page.
 
-1. Send `offer`. Store the opaque `X-Divinus-Session` response header and set
-   the response body as the remote SDP offer. It contains a single send-only
-   H.264 track and a local UDP candidate. The server allows two sessions
+1. Send `offer` for the H.264 preview. If status includes `webrtc_4k: true`,
+   send `offer-4k` to receive the 3840 × 2160 H.265 main stream instead.
+   Store the opaque `X-Divinus-Session` response header and set the response
+   body as the remote SDP offer. It contains a single send-only video track
+   and a local UDP candidate. The server allows two sessions in total
    and expires incomplete handshakes after about 12 seconds.
 2. Create and apply a local answer. POST the original receive-only SDP
    from `createAnswer()` before adding candidates. Include

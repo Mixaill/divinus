@@ -1,6 +1,7 @@
 #ifdef DIVINUS_WEBRTC
 #include "webrtc.h"
 #include "fmt/bitbuf.h"
+#include "fmt/nal.h"
 
 #include <pthread.h>
 #include <rtc/rtc.h>
@@ -18,12 +19,27 @@ struct viewer {
     int pc, track;
     char token[WEBRTC_TOKEN];
     time_t deadline;
-    bool answered, open, synced;
+    bool answered, open, synced, hevc;
     uint32_t base;
 };
 static struct viewer viewers[VIEWERS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static atomic_bool refresh;
+static atomic_bool refresh, hevc_refresh, hevc_active;
+
+/* Main-channel delivery must never wait for SRTP or a slow browser. One
+ * picture can wait while another is being sent. No MPP pointers escape. */
+struct picture {
+    struct BitBuf data;
+    uint64_t pts;
+    bool idr;
+};
+static struct picture pending;
+static pthread_cond_t ready = PTHREAD_COND_INITIALIZER;
+static pthread_mutex_t queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t sender;
+static bool started, stopping, resync;
+static void *send_hevc(void *unused);
+
 static bool initialized;
 
 static time_t seconds(void)
@@ -38,6 +54,23 @@ static void request_idr(int track, void *ptr)
     (void)track;
     (void)ptr;
     atomic_store(&refresh, true);
+}
+
+static void request_hevc_idr(int track, void *ptr)
+{
+    (void)track;
+    (void)ptr;
+    atomic_store(&hevc_refresh, true);
+}
+
+bool webrtc_hevc_needs_idr(uint64_t pts_us)
+{
+    /* Called only on VENC0. Bound forced keyframes during PLI bursts. */
+    static uint64_t last;
+    if (!atomic_load(&hevc_active) || pts_us - last < 200000 ||
+        !atomic_exchange(&hevc_refresh, false)) return false;
+    last = pts_us;
+    return true;
 }
 
 bool webrtc_needs_idr(void)
@@ -60,7 +93,7 @@ static struct viewer *lookup(const char *token)
     return NULL;
 }
 
-int webrtc_offer(const char *address, char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP])
+int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP])
 {
     unsigned slot;
     pthread_mutex_lock(&lock);
@@ -74,19 +107,25 @@ int webrtc_offer(const char *address, char token[WEBRTC_TOKEN], char sdp[WEBRTC_
         initialized = true;
     }
 
+    if (hevc && !started) {
+        if (pthread_create(&sender, NULL, send_hevc, NULL)) return 503;
+        started = true;
+    }
+
     struct { unsigned char token[16]; uint32_t ssrc, base, sequence; } random;
     if (getrandom(&random, sizeof(random), 0) != sizeof(random)) return 503;
-    struct viewer v = { .pc = -1, .track = -1, .base = random.base };
+    struct viewer v = { .pc = -1, .track = -1, .base = random.base, .hevc = hevc };
     for (unsigned i = 0; i < sizeof(random.token); i++)
         snprintf(v.token + 2*i, 3, "%02x", random.token[i]);
 
     rtcConfiguration config = { .bindAddress = address, .disableAutoNegotiation = true,
         .portRangeBegin = 53000, .portRangeEnd = 53003, .mtu = 1200 };
-    rtcTrackInit track = { .direction = RTC_DIRECTION_SENDONLY, .codec = RTC_CODEC_H264,
+    rtcTrackInit track = { .direction = RTC_DIRECTION_SENDONLY,
+        .codec = hevc ? RTC_CODEC_H265 : RTC_CODEC_H264,
         .payloadType = VIDEO_PT, .ssrc = random.ssrc, .mid = "0", .name = "divinus",
         .msid = "live", .trackId = "video",
-        /* Baseline level 4.1, with FU-A for large AVC slices. */
-        .profile = "profile-level-id=420029;packetization-mode=1;level-asymmetry-allowed=1" };
+        .profile = hevc ? "profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST" :
+                          "profile-level-id=420029;packetization-mode=1;level-asymmetry-allowed=1" };
     rtcPacketizerInit packetizer = { .ssrc = track.ssrc, .cname = track.name,
         .payloadType = VIDEO_PT, .clockRate = 90000, .sequenceNumber = random.sequence,
         .timestamp = v.base, .maxFragmentSize = 1100, .nalSeparator = RTC_NAL_SEPARATOR_LENGTH };
@@ -95,9 +134,14 @@ int webrtc_offer(const char *address, char token[WEBRTC_TOKEN], char sdp[WEBRTC_
     v.pc = rtcCreatePeerConnection(&config);
     if (v.pc < 0) goto fail;
     v.track = rtcAddTrackEx(v.pc, &track);
-    if (v.track < 0 || rtcSetH264Packetizer(v.track, &packetizer) < 0 ||
-        rtcChainRtcpSrReporter(v.track) < 0 || rtcChainRtcpNackResponder(v.track, 256) < 0 ||
-        rtcChainPliHandler(v.track, request_idr) < 0 || rtcSetLocalDescription(v.pc, "offer") < 0)
+    if (v.track < 0) goto fail;
+    int rc = hevc ? rtcSetH265Packetizer(v.track, &packetizer) :
+                    rtcSetH264Packetizer(v.track, &packetizer);
+    if (rc < 0 ||
+        rtcChainRtcpSrReporter(v.track) < 0 ||
+        rtcChainRtcpNackResponder(v.track, hevc ? 512 : 256) < 0 ||
+        rtcChainPliHandler(v.track, hevc ? request_hevc_idr : request_idr) < 0 ||
+        rtcSetLocalDescription(v.pc, "offer") < 0)
         goto fail;
 
     /* One bound IPv4 host candidate, no STUN server or trickle round trip. */
@@ -152,20 +196,31 @@ int webrtc_close(const char *token)
 
 bool webrtc_poll(void)
 {
-    bool active = false;
+    bool avc = false, hevc = false;
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < VIEWERS; ++i) {
         struct viewer *v = &viewers[i];
         if (!v->token[0]) continue;
         if (v->answered && rtcIsOpen(v->track)) {
-            if (!v->open) atomic_store(&refresh, true);
-            v->open = active = true;
+            if (!v->open) atomic_store(v->hevc ? &hevc_refresh : &refresh, true);
+            v->open = true;
+            if (v->hevc) hevc = true;
+            else avc = true;
         } else if (v->open || rtcIsClosed(v->track) || seconds() >= v->deadline) {
             release(v);
         }
     }
+    atomic_store(&hevc_active, hevc);
     pthread_mutex_unlock(&lock);
-    return active;
+    return avc;
+}
+
+static void send_picture(struct viewer *v, uint64_t pts_us, const char *sample, unsigned len)
+{
+    uint32_t timestamp = webrtc_ticks(v->base, pts_us);
+    v->synced = rtcSetTrackRtpTimestamp(v->track, timestamp) == 0 &&
+                rtcSendMessage(v->track, sample, len) == 0;
+    if (!v->synced) atomic_store(v->hevc ? &hevc_refresh : &refresh, true);
 }
 
 /* The encoder already produced length-prefixed NALs for fMP4. Include
@@ -177,7 +232,7 @@ void webrtc_video(uint64_t pts_us, bool idr, const char *sps, unsigned sps_len,
     pthread_mutex_lock(&lock);
     for (unsigned i = 0; i < VIEWERS; ++i) {
         struct viewer *v = &viewers[i];
-        if (!v->open || (!v->synced && !idr)) continue;
+        if (v->hevc || !v->open || (!v->synced && !idr)) continue;
         if (idr && !key.buf) {
             if (!sps_len || !pps_len || put_u32_be(&key, sps_len) || put(&key, sps, sps_len) ||
                 put_u32_be(&key, pps_len) || put(&key, pps, pps_len) || put(&key, sample, len))
@@ -185,18 +240,100 @@ void webrtc_video(uint64_t pts_us, bool idr, const char *sps, unsigned sps_len,
             sample = key.buf;
             len = key.offset;
         }
-        uint32_t timestamp = webrtc_ticks(v->base, pts_us);
-        v->synced = rtcSetTrackRtpTimestamp(v->track, timestamp) == 0 &&
-                    rtcSendMessage(v->track, sample, len) == 0;
-        if (!v->synced) atomic_store(&refresh, true);
+        send_picture(v, pts_us, sample, len);
     }
     pthread_mutex_unlock(&lock);
     free(key.buf);
 }
 
+/* B040 may group VPS/SPS/PPS, SEI and multiple slices in one pack. Keep
+ * the parameter sets with the random access picture and one PTS per AU. */
+static bool copy_hevc(struct picture *out, const hal_vidstream *frame)
+{
+    unsigned sets = 0;
+    bool slice = false, idr = false;
+    for (unsigned i = 0; i < frame->count; i++) {
+        const hal_vidpack *p = &frame->pack[i];
+        unsigned char *nal = p->data;
+        size_t len = 0;
+        while (!nal_split(p->data, &nal, &len, p->length)) {
+            if (len < 2) return false;
+            unsigned type = (nal[0] >> 1) & 63;
+            if (type <= 31) {
+                slice = true;
+                if (type == 19 || type == 20) idr = true;
+            } else if (type >= 32 && type <= 34) sets |= 1U << (type - 32);
+            else continue;
+            if (len + 4 + out->data.offset > 8U * 1024 * 1024 ||
+                put_u32_be(&out->data, len) || put(&out->data, (const char *)nal, len))
+                return false;
+        }
+    }
+    if (!slice || (idr && sets != 7)) return false;
+    out->pts = frame->pack[0].timestamp;
+    out->idr = idr;
+    return true;
+}
+
+void webrtc_hevc_frame(const hal_vidstream *frame)
+{
+    if (!atomic_load(&hevc_active)) return;
+    pthread_mutex_lock(&queue_lock);
+    if (pending.data.offset || !copy_hevc(&pending, frame)) {
+        pending.data.offset = 0;
+        resync = true;
+        atomic_store(&hevc_refresh, true);
+    } else if (resync && !pending.idr) {
+        pending.data.offset = 0;
+    } else {
+        resync = false;
+        pthread_cond_signal(&ready);
+    }
+    pthread_mutex_unlock(&queue_lock);
+}
+
+static void *send_hevc(void *unused)
+{
+    (void)unused;
+    struct picture pic = {0};
+    pthread_mutex_lock(&queue_lock);
+    while (!stopping) {
+        while (!pending.data.offset && !stopping) pthread_cond_wait(&ready, &queue_lock);
+        if (stopping) break;
+        struct BitBuf spare = pic.data;
+        pic = pending;
+        pending.data = spare;
+        pending.data.offset = 0;
+        pthread_mutex_unlock(&queue_lock);
+        pthread_mutex_lock(&lock);
+        for (unsigned i = 0; i < VIEWERS; i++) {
+            struct viewer *v = &viewers[i];
+            if (v->hevc && v->open && (v->synced || pic.idr))
+                send_picture(v, pic.pts, pic.data.buf, pic.data.offset);
+        }
+        pthread_mutex_unlock(&lock);
+        pthread_mutex_lock(&queue_lock);
+    }
+    pthread_mutex_unlock(&queue_lock);
+    free(pic.data.buf);
+    return NULL;
+}
+
 void webrtc_stop(void)
 {
     if (!initialized) return;
+    if (started) {
+        pthread_mutex_lock(&queue_lock);
+        stopping = true;
+        pthread_cond_signal(&ready);
+        pthread_mutex_unlock(&queue_lock);
+        pthread_join(sender, NULL);
+        started = stopping = resync = false;
+        free(pending.data.buf);
+        pending = (struct picture){0};
+        atomic_store(&hevc_active, false);
+        atomic_store(&hevc_refresh, false);
+    }
     for (unsigned i = 0; i < VIEWERS; i++)
         if (viewers[i].token[0]) release(&viewers[i]);
     rtcCleanup();

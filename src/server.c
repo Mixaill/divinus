@@ -829,6 +829,12 @@ static bool webrtc_enabled(void)
            *app_config.web_auth_user && *app_config.web_auth_pass;
 }
 
+static bool webrtc_4k(void)
+{
+    return webrtc_enabled() && app_config.mp4_codecH265 &&
+           app_config.mp4_width == 3840 && app_config.mp4_height == 2160;
+}
+
 static void signal_webrtc(http_request_t *req)
 {
     const char *header = request_header("X-Divinus");
@@ -842,14 +848,16 @@ static void signal_webrtc(http_request_t *req)
 
     char sdp[WEBRTC_SDP] = "", token[WEBRTC_TOKEN] = "", clock[64] = "";
     int rc;
-    if (!strcmp(req->payload, "offer")) {
+    bool hevc = !strcmp(req->payload, "offer-4k");
+    if (hevc && !webrtc_4k()) return send_http_error(fd, 400);
+    if (hevc || !strcmp(req->payload, "offer")) {
         struct sockaddr_in local;
         socklen_t len = sizeof(local);
         char address[INET_ADDRSTRLEN];
         if (getsockname(fd, (struct sockaddr *)&local, &len) || local.sin_family != AF_INET ||
             !inet_ntop(AF_INET, &local.sin_addr, address, sizeof(address)))
             return send_http_error(fd, 503);
-        rc = webrtc_offer(address, token, sdp);
+        rc = webrtc_offer(address, hevc, token, sdp);
     } else if (!strcmp(req->payload, "stop")) {
         rc = webrtc_close(session);
     } else {
@@ -1880,7 +1888,7 @@ void respond_request(http_request_t *req) {
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
 #ifdef DIVINUS_HISI_V5
 #ifdef DIVINUS_WEBRTC
-            "\"webrtc\":%s,"
+            "\"webrtc\":%s,\"webrtc_4k\":%s,"
 #endif
             "\"osd_slots\":%u,\"hls\":true,\"video_settings\":true,\"night_settings\":%s,"
 #endif
@@ -1889,7 +1897,7 @@ void respond_request(http_request_t *req) {
             memory,
 #ifdef DIVINUS_HISI_V5
 #ifdef DIVINUS_WEBRTC
-            webrtc_enabled() ? "true" : "false",
+            webrtc_enabled() ? "true" : "false", webrtc_4k() ? "true" : "false",
 #endif
             app_config.osd_enable ? V5_OSD_COUNT : 0,
             app_config.night_mode_enable ? "true" : "false",

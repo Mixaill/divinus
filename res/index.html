@@ -430,7 +430,7 @@
 			}
 		}
 
-		async function playWebRTC(player, message) {
+		async function playWebRTC(player, message, uhd) {
 			var pc, session, closed = false;
 			var timeout = setTimeout(fail, 10000);
 
@@ -459,7 +459,8 @@
 				if (closed) return;
 				player.onwaiting = player.onplaying = player.onerror = null;
 				release();
-				message.textContent = 'WebRTC unavailable. Check the local network or try HLS.';
+				message.textContent = uhd ? '4K requires WebRTC H.265 decoding. Try WebRTC 1080p.' :
+					'WebRTC unavailable. Check the local network or try HLS.';
 			}
 
 			player.release = release;
@@ -484,7 +485,7 @@
 					} catch (_) {}
 					player.srcObject = new MediaStream([event.track]);
 				};
-				var offer = await signal('offer');
+				var offer = await signal(uhd ? 'offer-4k' : 'offer');
 				if (!offer.ok) return fail();
 				session = offer.headers.get('X-Divinus-Session');
 				if (closed) return release();
@@ -517,7 +518,12 @@
 			message.textContent = '';
 			if (!src) return;
 			var hls = src === 'live.m3u8';
-			var rtc = src === 'webrtc';
+			var uhd = src === 'webrtc-4k';
+			var rtc = uhd || src === 'webrtc';
+			if (rtc) {
+				document.getElementById('rtc-preview').classList.toggle('primary', !uhd);
+				document.getElementById('rtc-4k-preview').classList.toggle('primary', uhd);
+			}
 			var video = rtc || hls || src === 'video.mp4';
 			var player = document.createElement(video ? 'video' : 'img');
 			player.id = 'player';
@@ -542,7 +548,7 @@
 				};
 			}
 			frame.appendChild(player);
-			if (rtc) playWebRTC(player, message);
+			if (rtc) playWebRTC(player, message, uhd);
 			else if (hls) playHls(player, message);
 			else player.src = src;
 		}
@@ -597,6 +603,10 @@
 					}
 					if (status.webrtc && window.RTCPeerConnection) {
 						document.getElementById('rtc-preview').hidden = false;
+						if (status.webrtc_4k) {
+							document.getElementById('rtc-preview').textContent = 'WebRTC 1080p';
+							document.getElementById('rtc-4k-preview').hidden = false;
+						}
 						document.getElementById('hls-preview').classList.remove('primary');
 						startLive();
 					}
@@ -622,8 +632,11 @@
 
 		function startLive() {
 			if (location.hash == '#live' && !document.getElementById('player') &&
-				!document.getElementById('rtc-preview').hidden)
-				setSource('preview', 'webrtc');
+				!document.getElementById('rtc-preview').hidden) {
+				var uhd = !document.getElementById('rtc-4k-preview').hidden &&
+					new URLSearchParams(location.search).get('quality') == '4k';
+				setSource('preview', uhd ? 'webrtc-4k' : 'webrtc');
+			}
 		}
 
 		function updateMenu() {
@@ -1061,6 +1074,7 @@
 			<p id="live-message" role="status"></p>
 			<div class="actions">
 				<button type="button" class="btn primary" id="rtc-preview" hidden onclick="setSource('preview', 'webrtc')">WebRTC</button>
+				<button type="button" class="btn" id="rtc-4k-preview" hidden title="Main stream · H.265" onclick="setSource('preview', 'webrtc-4k')">WebRTC 4K</button>
 				<button type="button" class="btn primary" id="hls-preview" hidden onclick="setSource('preview', 'live.m3u8')">HLS</button>
 				<button type="button" class="btn primary" id="mp4-preview" onclick="setSource('preview', 'video.mp4')">MP4</button>
 				<button type="button" class="btn" id="mjpeg-preview" onclick="setSource('preview', 'mjpeg')">MJPEG</button>

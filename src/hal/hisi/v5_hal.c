@@ -4,6 +4,9 @@
 #ifdef DIVINUS_HISI_V5
 #include "../../app_config.h"
 #include "../../fmt/nal.h"
+#ifdef DIVINUS_WEBRTC
+#include "../../webrtc.h"
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
 #include <poll.h>
@@ -576,6 +579,9 @@ static int deliver_frame(const ot_venc_stream *stream)
                 p->data_type.h265_type : p->data_type.h264_type;
         }
     }
+#ifdef DIVINUS_WEBRTC
+    if (app_config.mp4_codecH265) webrtc_hevc_frame(&frame);
+#endif
     return state.deliver(0, &frame);
 }
 
@@ -589,7 +595,13 @@ static int read_frame(void)
     ot_venc_stream stream = { .pack = packs, .pack_cnt = status.cur_packs };
     TRY(ss_mpi_venc_get_stream(0, &stream, 500));
     int rc = deliver_frame(&stream);
+#ifdef DIVINUS_WEBRTC
+    bool refresh = !rc && app_config.mp4_codecH265 && webrtc_hevc_needs_idr(packs[0].pts);
+#endif
     TRY(ss_mpi_venc_release_stream(0, &stream));
+#ifdef DIVINUS_WEBRTC
+    if (refresh) v5_video_request_idr();
+#endif
     return rc;
 }
 
