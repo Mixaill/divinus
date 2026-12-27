@@ -2,6 +2,7 @@
 #include <math.h>
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_settings.h"
+#include "hal/hisi/v5_night.h"
 #endif
 
 #define HTTP_MAX_CLIENTS 50
@@ -645,9 +646,19 @@ static bool cross_site_request(void) {
 }
 
 #ifdef DIVINUS_HISI_V5
-static void video_settings(http_request_t *req)
+static int video_status(char *out, size_t size)
 {
-    char response[768];
+    return snprintf(out, size,
+        "\"bitrate\":%u,\"gop\":%u,\"mirror\":%s,\"flip\":%s,\"saved\":%s",
+        app_config.mp4_bitrate, app_config.mp4_gop,
+        app_config.mirror ? "true" : "false", app_config.flip ? "true" : "false",
+        v5_settings_saved() ? "true" : "false");
+}
+
+static void camera_settings(http_request_t *req, int (*read_status)(char *, size_t),
+                            enum v5_result (*write_form)(char *))
+{
+    char response[1536], values[1024];
     bool writable = app_config.web_enable_auth && !app_config.web_auth_skiplocal &&
                     *app_config.web_auth_user && *app_config.web_auth_pass;
     enum v5_result rc = V5_OK;
@@ -662,25 +673,30 @@ static void video_settings(http_request_t *req)
             memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
-            rc = v5_settings_write(req->payload);
+            rc = write_form(req->payload);
     }
 
     const char *status = rc == V5_OK ? "200 OK" :
+                         rc == V5_BUSY ? "409 Conflict" :
                          rc == V5_INVALID ? "400 Bad Request" : "500 Internal Server Error";
-    const char *error = rc == V5_INVALID ? "Invalid video settings" :
+    const char *error = rc == V5_INVALID ? "Invalid settings" :
+                        rc == V5_BUSY ? "IR-cut is resting. Try again in one second." :
                         rc == V5_IO_ERROR ? "Cannot save the configuration file" :
                         rc == V5_DRIVER_ERROR ? "Camera rejected the settings" :
                         rc == V5_ROLLBACK_ERROR ? "Rollback failed. Check camera state." : "";
+    int len = read_status(values, sizeof(values));
+    if (len < 0 || (size_t)len >= sizeof(values)) {
+        send_http_error(req->clntFd, 500);
+        return;
+    }
     int n = snprintf(response, sizeof(response),
         "HTTP/1.1 %s\r\nContent-Type: application/json;charset=UTF-8\r\n"
         "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-        "{\"bitrate\":%u,\"gop\":%u,\"mirror\":%s,\"flip\":%s,\"saved\":%s,"
-        "\"volatile\":%s,\"writable\":%s,\"error\":\"%s\"}",
-        status, app_config.mp4_bitrate, app_config.mp4_gop,
-        app_config.mirror ? "true" : "false", app_config.flip ? "true" : "false",
-        v5_settings_saved() ? "true" : "false", v5_settings_volatile() ? "true" : "false",
+        "{%s,\"volatile\":%s,\"writable\":%s,\"error\":\"%s\"}",
+        status, values, v5_settings_volatile() ? "true" : "false",
         writable ? "true" : "false", error);
-    send_and_close(req->clntFd, response, n);
+    if (n < 0 || (size_t)n >= sizeof(response)) send_http_error(req->clntFd, 500);
+    else send_and_close(req->clntFd, response, n);
 }
 #endif
 
@@ -812,7 +828,12 @@ void respond_request(http_request_t *req) {
 
 #ifdef DIVINUS_HISI_V5
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/settings") && !req->query) {
-        video_settings(req);
+        camera_settings(req, video_status, v5_settings_write);
+        return;
+    }
+    if (plat == HAL_PLATFORM_V5 && app_config.night_mode_enable &&
+        EQUALS(req->uri, "/api/night") && !req->query) {
+        camera_settings(req, v5_night_status, v5_night_write);
         return;
     }
     /* Generic reconfiguration would tear down the DV500 pipeline. */
@@ -1667,11 +1688,15 @@ void respond_request(http_request_t *req) {
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
 #ifdef DIVINUS_HISI_V5
-            "\"video_settings\":true,"
+            "\"video_settings\":true,\"night_settings\":%s,"
 #endif
             "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,
-            memory, sensor, temperature, uptime);
+            memory,
+#ifdef DIVINUS_HISI_V5
+            app_config.night_mode_enable ? "true" : "false",
+#endif
+            sensor, temperature, uptime);
         send_and_close(req->clntFd, response, respLen);
         return;
     }

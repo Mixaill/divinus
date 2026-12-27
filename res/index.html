@@ -98,6 +98,8 @@
 
 		.loading .panel:not(#live) .cont > :not(h2) { display: none; }
 		.loading .panel:not(#live) .cont::after { content: "Loading settings…"; }
+		#navigation #night-link, .video-settings #generic-night { display: none; }
+		.night-settings #navigation #night-link { display: block; }
 		#video-form, .video-settings #media .cont > .row, .video-settings #media .cont > .actions,
 		.video-settings .panel:not(#live) .cont > .actions button,
 		.video-settings a[href^="javascript:"] { display: none; }
@@ -106,10 +108,10 @@
 		.video-grid fieldset { margin: 0; min-width: 0; }
 		.video-grid label { display: grid; grid-template-columns: 1fr 40%; gap: 1em; align-items: center; }
 		.video-grid input, .video-grid select { margin: 0; width: 100%; min-width: 0; padding: .6em; }
-		#video-storage { color: #475569; margin: 1em 0; }
-		#video-message { margin: 0 auto 0 0; }
-		#video-message.error { color: #b91c1c; }
-		#video-form button:disabled { opacity: .6; cursor: default; }
+		#video-storage, #night-storage { color: #475569; margin: 1em 0; }
+		#video-message, #night-message { margin: 0 auto 0 0; }
+		#video-message.error, #night-message.error { color: #b91c1c; }
+		#video-form button:disabled, #night-form button:disabled { opacity: .6; cursor: default; }
 
 		/* Utilities */
 		.right { float: right; }
@@ -169,7 +171,7 @@
 			.menu-toggle[aria-expanded="true"] + .menu-links { display: block; }
 			.menu-links a { display: block; padding: .75em 1em; }
 			.actions .btn { flex: 1 1 auto; text-align: center; padding: .75em; }
-			#video-message { width: 100%; }
+			#video-message, #night-message { width: 100%; }
 			.video-grid fieldset { padding: 1em; }
 			.unl { margin-top: .25em; }
 		}
@@ -376,10 +378,15 @@
 		}
 
 		function every5Sec() {
+			if (location.hash == '#night' && document.body.classList.contains('night-settings'))
+				apiRead('night', showNight, true);
 			apiRead('status', function(status) {
 				if (document.body.classList.contains('loading')) {
 					document.body.classList.remove('loading');
-					if (status.video_settings) setupVideoSettings();
+					if (status.video_settings) {
+						setupVideoSettings();
+						if (status.night_settings) setupNightSettings();
+					}
 					else {
 						apiRead('isp');
 						apiRead('mp4');
@@ -408,15 +415,12 @@
 					stream.width + ' × ' + stream.height + ' · ' + stream.fps + ' fps · H.265 VBR';
 			}, true);
 			var form = document.getElementById('video-form');
-			var message = document.getElementById('video-message');
-			var hint = document.getElementById('video-storage');
 			var fields = {
 				bitrate: document.getElementById('mp4_bitrate'),
 				gop: document.getElementById('mp4_gop'),
 				mirror: document.getElementById('isp_mirror'),
 				flip: document.getElementById('isp_flip')
 			};
-			var ready = false, busy = false;
 			Object.keys(fields).forEach(function(key) {
 				var input = fields[key];
 				form.querySelector('label[for="' + input.id + '"]').appendChild(input);
@@ -433,6 +437,38 @@
 				panel.querySelector('h2').insertAdjacentElement('afterend', note);
 			});
 
+			setupForm('video', 'settings', fields);
+		}
+
+		function showNight(data) {
+			var filter = data.ircut === null ? 'unknown' : data.ircut ? 'in' : 'out';
+			document.getElementById('night-summary').textContent =
+				(data.fault ? 'Driver error. Check the filter. ' : '') +
+				(data.grayscale ? 'Monochrome' : 'Color') + ' · IR-cut command: ' + filter +
+				' · Gain: ' + (data.gain_milli ? (data.gain_milli / 1000).toFixed(2) + '×' : 'N/A') +
+				(data.pending_s ? ' · Switching in ' + Math.max(0,
+					(data.grayscale ? data.day_delay : data.night_delay) - data.pending_s) + ' s' : '');
+		}
+
+		function setupNightSettings() {
+			document.body.classList.add('night-settings');
+			var fields = {};
+			document.querySelectorAll('#night-form [name]').forEach(function(input) {
+				fields[input.name] = input;
+			});
+			function validate() {
+				fields.night_gain.setCustomValidity(+fields.night_gain.value > +fields.day_gain.value ?
+					'' : 'Night gain must be higher than day gain.');
+			}
+			fields.day_gain.oninput = fields.night_gain.oninput = validate;
+			setupForm('night', 'night', fields, showNight);
+		}
+
+		function setupForm(id, endpoint, fields, refresh) {
+			var ready = false, busy = false;
+			var form = document.getElementById(id + '-form');
+			var message = document.getElementById(id + '-message');
+			var hint = document.getElementById(id + '-storage');
 			function inform(text, error) {
 				message.textContent = text;
 				message.className = error ? 'error' : '';
@@ -447,7 +483,7 @@
 				form.querySelectorAll('fieldset,button').forEach(function(el) { el.disabled = true; });
 				inform(!action ? 'Loading settings…' : action == 'save' ? 'Saving…' : 'Applying…');
 				var req = new XMLHttpRequest();
-				req.open(action ? 'POST' : 'GET', '/api/settings');
+				req.open(action ? 'POST' : 'GET', '/api/' + endpoint);
 				req.timeout = 10000;
 				if (action) {
 					req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
@@ -461,6 +497,7 @@
 						inform(data && data.error || 'Could not confirm settings. Reload to check the camera.', true);
 					} else {
 						ready = data.writable;
+						if (refresh) refresh(data);
 						Object.keys(fields).forEach(function(key) { fields[key].value = data[key]; });
 						hint.textContent = data.volatile ?
 							'Save keeps settings through a Divinus restart. Rebooting the camera clears them.' :
@@ -477,7 +514,7 @@
 
 			form.oninput = function() { inform('Changes have not been applied.'); };
 			form.onsubmit = function(e) { e.preventDefault(); send('save'); };
-			document.getElementById('video-apply').onclick = function() { send('apply'); };
+			document.getElementById(id + '-apply').onclick = function() { send('apply'); };
 			send('');
 		}
 
@@ -540,6 +577,7 @@
 		<div class="menu-links" id="menu-links" onclick="document.getElementById('menu-toggle').setAttribute('aria-expanded', 'false')">
 			<a href="#live" class="white">Live</a>
 			<a href="#media" class="white">Media</a>
+			<a id="night-link" href="#night" class="white">Day / Night</a>
 			<a href="#network" class="white">Network</a>
 			<a href="#osd" class="white">OSD</a>
 			<a href="#system" class="white">System</a>
@@ -873,6 +911,44 @@
 			</div>
 		</div>
 	</section>
+	<section class="panel" id="night">
+		<div class="c cont">
+			<h2 class="unl">Day / Night</h2>
+			<p id="night-summary"></p>
+			<form id="night-form">
+				<div class="video-grid">
+					<fieldset disabled>
+						<legend>Image and filter</legend>
+						<label>Mode<select name="mode">
+							<option value="day">Day · Color</option>
+							<option value="night">Night · Monochrome</option>
+							<option value="auto">Auto · Gain</option>
+						</select></label>
+						<label>IR-cut filter<select name="filter">
+							<option value="follow">Follow mode</option>
+							<option value="in">Inserted</option>
+							<option value="out">Removed</option>
+						</select></label>
+						<p>Follow mode inserts the filter by day and removes it at night.</p>
+					</fieldset>
+					<fieldset disabled>
+						<legend>Auto switching</legend>
+						<label>Night at or above (×)<input required type="number" name="night_gain" min="2" max="256"></label>
+						<label>Night delay (s)<input required type="number" name="night_delay" min="1" max="600"></label>
+						<label>Day at or below (×)<input required type="number" name="day_gain" min="1" max="255"></label>
+						<label>Day delay (s)<input required type="number" name="day_delay" min="1" max="600"></label>
+					</fieldset>
+				</div>
+				<p id="night-storage"></p>
+				<div class="actions">
+					<p id="night-message" role="status"></p>
+					<button type="button" class="btn" id="night-apply" disabled>Apply</button>
+					<button type="submit" class="btn primary" disabled>Save</button>
+					<a href="#status" class="btn">Close</a>
+				</div>
+			</form>
+		</div>
+	</section>
 	<section class="panel" id="network">
 		<div class="c cont">
 			<h2 class="unl">Network</h2>
@@ -961,7 +1037,7 @@
 		<div class="c cont">
 			<h2 class="unl">System</h2>
 			<div class="row scrollx">
-				<div class="12 col box">
+				<div class="12 col box" id="generic-night">
 					<fieldset>
 						<legend>Night</legend>
 						<table class="tc w-100">

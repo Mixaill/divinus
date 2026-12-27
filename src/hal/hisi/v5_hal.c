@@ -120,7 +120,9 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
         cfg->audio_enable || cfg->mjpeg_enable ||
         (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
-        cfg->osd_enable || cfg->night_mode_enable || cfg->http_post_enable ||
+        cfg->osd_enable || cfg->http_post_enable ||
+        (cfg->night_mode_enable && (cfg->ir_cut_pin1 != 73 || cfg->ir_cut_pin2 != 72 ||
+            cfg->ir_led_pin != 999 || cfg->ir_sensor_pin != 999 || cfg->adc_device[0])) ||
         cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
         cfg->antiflicker || cfg->onvif_enable)
         HAL_ERROR("v5", "Expected one 3840x2160 H.265 VBR RTSP stream at 25 or 30 fps\n");

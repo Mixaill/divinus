@@ -19,6 +19,7 @@ rtsp_handle rtspHandle;
 volatile char graceful = 0, keepRunning = 1;
 
 #ifdef DIVINUS_HISI_V5
+#include "hal/hisi/v5_night.h"
 static volatile sig_atomic_t raw_requested;
 static void request_raw(int signo) {
     (void)signo;
@@ -115,7 +116,11 @@ int main(int argc, char *argv[]) {
         HAL_ERROR("hal", "Failed to start SDK!\n");
 
     if (app_config.night_mode_enable)
+#ifdef DIVINUS_HISI_V5
+        v5_night_start();
+#else
         night_enable();
+#endif
 
     if (app_config.http_post_enable)
         http_post_start();
@@ -129,6 +134,7 @@ int main(int argc, char *argv[]) {
     while (keepRunning) {
         if (app_config.rtsp_enable) rtsp_tick(rtspHandle);
 #ifdef DIVINUS_HISI_V5
+        if (app_config.night_mode_enable) v5_night_tick();
         if (raw_requested) {
             raw_requested = 0;
             v5_raw_capture();
@@ -148,7 +154,11 @@ int main(int argc, char *argv[]) {
         region_stop();
 
     if (app_config.night_mode_enable)
+#ifdef DIVINUS_HISI_V5
+        v5_night_stop();
+#else
         night_disable();
+#endif
 
     sdk_stop();
 

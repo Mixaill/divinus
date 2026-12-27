@@ -5,6 +5,7 @@ const char *appconf_paths[] = {"./divinus.yaml", "/etc/divinus.yaml", NULL};
 struct AppConfig app_config;
 
 #ifdef DIVINUS_HISI_V5
+#include "hal/hisi/v5_night.h"
 /* Save to the file actually selected at startup, even if a higher-priority
  * divinus.yaml appears later. Resolve symlinks before atomic replacement. */
 char app_config_path[PATH_MAX];
@@ -372,6 +373,12 @@ enum ConfigError app_config_parse(void) {
         parse_bool(&ini, "night_mode", "enable", &app_config.night_mode_enable);
     #define PIN_MAX 95
     if (app_config.night_mode_enable) {
+#ifdef DIVINUS_HISI_V5
+        if (!v5_night_configure(&ini)) {
+            err = CONFIG_PARAM_INVALID_FORMAT;
+            goto RET_ERR;
+        }
+#endif
         {
             int pin;
             if (parse_int(&ini, "night_mode", "ir_sensor_pin", 0, 999, &pin) == CONFIG_OK &&

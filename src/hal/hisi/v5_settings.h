@@ -8,7 +8,7 @@ struct v5_settings {
 };
 
 enum v5_result {
-    V5_OK, V5_INVALID, V5_IO_ERROR, V5_DRIVER_ERROR, V5_ROLLBACK_ERROR
+    V5_OK, V5_INVALID, V5_IO_ERROR, V5_DRIVER_ERROR, V5_ROLLBACK_ERROR, V5_BUSY
 };
 
 enum v5_result v5_update_video(const struct v5_settings *next);

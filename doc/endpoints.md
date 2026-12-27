@@ -222,7 +222,22 @@ Configures the audio parameters.
 
 #### `/api/night`
 
-Configures the night mode parameters.
+On [SIP-K585K5](hi3519dv500.md#ir-cut-and-night-mode), GET returns the
+policy, active filter command (`ircut: true` means inserted), `grayscale`,
+`gain_milli`, pending seconds, pulse counts and driver fault status.
+With night mode enabled in YAML, send a complete URL-encoded POST using
+the [same headers as video settings](#apisettings).
+
+```text
+action=apply&mode=auto&filter=follow&day_gain=4&night_gain=16&day_delay=20&night_delay=10
+```
+
+Use `apply` or `save`, `day` / `night` / `auto`, and `follow` / `in` / `out`.
+Gain thresholds must satisfy 1 ≤ day < night ≤ 256, delays are 1–600
+seconds. HTTP 409 means that a second pulse was requested within one
+second of the last one. Wait one second before trying again.
+
+Other platforms use the following query parameters.
 
 | Method | Parameters     | Description               |
 |--------|----------------|---------------------------|
