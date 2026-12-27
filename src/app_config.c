@@ -11,8 +11,8 @@ static inline void app_config_open(FILE **file, const char *flags) {
 
     ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
     if (exe_len != -1) {
-        char *dir = dirname(exe_path);
         exe_path[exe_len] = '\0';
+        char *dir = dirname(exe_path);
         snprintf(conf_path, sizeof(conf_path), "%s/divinus.yaml", dir);
         if (!access(conf_path, F_OK)) {
             if (*flags == 'w') {
@@ -307,7 +307,8 @@ enum ConfigError app_config_parse(void) {
     find_sections(&ini);
 
     if (plat != HAL_PLATFORM_GM && plat != HAL_PLATFORM_RK) {
-        err = parse_param_value(&ini, "system", "sensor_config", app_config.sensor_config);
+        err = parse_param_value_n(&ini, "system", "sensor_config",
+            app_config.sensor_config, sizeof(app_config.sensor_config));
         if (err != CONFIG_OK && (plat == HAL_PLATFORM_AK ||
              plat == HAL_PLATFORM_V1 || plat == HAL_PLATFORM_V2 ||
              plat == HAL_PLATFORM_V3 || plat == HAL_PLATFORM_V4))
