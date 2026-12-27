@@ -1,4 +1,5 @@
 #ifdef DIVINUS_HISI_V5
+#include "v5_hal.h"
 #include "v5_hls.h"
 #include "../../fmt/moov.h"
 #include "../../fmt/moof.h"
@@ -35,7 +36,7 @@ static int set_output(bool m, bool f)
         .pixel_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE,
-        .frame_rate = {app_config.mp4_fps, HLS_FPS}
+        .frame_rate = {v5_sensor_fps(), HLS_FPS}
     };
     return ss_mpi_vpss_set_chn_attr(0, 2, &ch);
 }

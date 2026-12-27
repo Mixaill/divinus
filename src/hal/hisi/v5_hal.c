@@ -52,12 +52,18 @@ static struct {
     ot_isp_sns_obj *sns;
     int (*deliver)(char, hal_vidstream *);
     int rx;
+    unsigned input_fps;
     bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
     bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
     bool input_link, encoder, receiving, output_link, streaming, ready;
     bool preview, hls;
     pthread_t isp_tid, video_tid, mjpeg_tid, hls_tid;
 } state = { .rx = -1 };
+
+unsigned v5_sensor_fps(void)
+{
+    return state.input_fps;
+}
 
 void v5_system_identify(void)
 {
@@ -97,7 +103,7 @@ static const v5_profile *select_profile(struct IniConfig *ini)
     return NULL;
 }
 
-static int validate(const struct AppConfig *cfg, const v5_profile **profile)
+static int validate(const struct AppConfig *cfg, const v5_profile **profile, unsigned *input_fps)
 {
     /* A profile selects a known object, never an arbitrary library path. */
     static const char *const fields[][3] = {
@@ -122,12 +128,12 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         cfg->mp4_width < WIDTH / 15 || cfg->mp4_width > WIDTH ||
         cfg->mp4_height < HEIGHT / 15 || cfg->mp4_height > HEIGHT ||
         ((cfg->mp4_width | cfg->mp4_height) & 1) ||
-        (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
+        (!cfg->mp4_fps || cfg->mp4_fps > 30) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
         (cfg->audio_enable && cfg->audio_srate != 8000 && cfg->audio_srate != 16000 &&
             cfg->audio_srate != 24000 && cfg->audio_srate != 32000 && cfg->audio_srate != 48000) ||
         (cfg->mjpeg_enable && (cfg->mjpeg_width > WIDTH || cfg->mjpeg_height > HEIGHT ||
-            ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || cfg->mjpeg_fps > cfg->mp4_fps ||
+            ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || !cfg->mjpeg_fps ||
             cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||
         (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
         (cfg->http_post_enable && (!cfg->jpeg_enable || !*cfg->http_post_host ||
@@ -160,10 +166,12 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
     }
     int fps;
     if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 25, 30, &fps) ||
-                fps != (int)cfg->mp4_fps)) {
-        HAL_DANGER("v5", "Sensor and encoder frame rates differ\n");
+                (fps != 25 && fps != 30) || cfg->mp4_fps > (unsigned)fps ||
+                (cfg->mjpeg_enable && cfg->mjpeg_fps > (unsigned)fps))) {
+        HAL_DANGER("v5", "Unsupported sensor or output frame rate\n");
         rc = -1;
     }
+    if (!rc) *input_fps = fps;
     free(ini.str);
     return rc;
 }
@@ -355,7 +363,7 @@ static int isp_init(const struct AppConfig *cfg)
 {
     ot_isp_pub_attr attr = {
         .wnd_rect = {0, 0, WIDTH, HEIGHT}, .sns_size = {WIDTH, HEIGHT},
-        .frame_rate = cfg->mp4_fps, .bayer_format = OT_ISP_BAYER_RGGB,
+        .frame_rate = state.input_fps, .bayer_format = OT_ISP_BAYER_RGGB,
         .wdr_mode = OT_WDR_MODE_NONE,
         .mipi_crop_attr = { .mipi_crop_offset = {0, 0, WIDTH, HEIGHT + OB_LINES} }
     };
@@ -391,6 +399,10 @@ static int output_init(const struct AppConfig *cfg)
         .chn_mode = OT_VPSS_CHN_MODE_USER, .pixel_format = YUV,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate = {-1, -1} };
+    if (cfg->mp4_fps < state.input_fps) {
+        ch.frame_rate.src_frame_rate = state.input_fps;
+        ch.frame_rate.dst_frame_rate = cfg->mp4_fps;
+    }
     TRY(ss_mpi_vpss_create_grp(0, &grp));
     state.group = true;
     TRY(ss_mpi_vpss_set_chn_attr(0, 0, &ch));
@@ -604,7 +616,7 @@ static void *video_run(void *arg)
 
 int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
 {
-    if (state.lib || !deliver || validate(cfg, &state.profile)) return -1;
+    if (state.lib || !deliver || validate(cfg, &state.profile, &state.input_fps)) return -1;
     state.lib = dlopen("/usr/lib/sensors/libsns_imx585.so", RTLD_NOW | RTLD_LOCAL);
     if (!state.lib) HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
     state.sns = dlsym(state.lib, state.profile->object);

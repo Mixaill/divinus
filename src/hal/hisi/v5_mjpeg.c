@@ -1,4 +1,5 @@
 #ifdef DIVINUS_HISI_V5
+#include "v5_hal.h"
 #include "v5_mjpeg.h"
 #include "../../server.h"
 #include "v5_snapshot.h"
@@ -18,7 +19,7 @@ static int set_output(bool m, bool f)
         .pixel_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE, .depth = 1,
-        .frame_rate = {app_config.mp4_fps, app_config.mjpeg_fps}
+        .frame_rate = {v5_sensor_fps(), app_config.mjpeg_fps}
     };
     return ss_mpi_vpss_set_chn_attr(0, 1, &ch);
 }
