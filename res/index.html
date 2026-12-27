@@ -376,6 +376,12 @@
 					var list = await (await get(url)).text();
 					var parts = list.match(/^\/hls\/\d+\.m4s$/gm);
 					if (!parts) throw new Error('Empty playlist');
+					// A cold encoder publishes just one second at first. Leave
+					// a full segment of headroom for playlist and fetch latency.
+					if (!buffer && parts.length < 2) {
+						await new Promise(function(resolve) { setTimeout(resolve, 250); });
+						continue;
+					}
 					if (!buffer) {
 						var init = new Uint8Array(await (await get('/hls/init.mp4')).arrayBuffer());
 						var i = 0;
