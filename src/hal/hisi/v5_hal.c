@@ -1,4 +1,4 @@
-/* Hi3519DV500, OT MPP B040. Single linear IMX585 pipe on SIP-K585K5.
+/* Hi3519DV500, OT MPP B040. Single IMX585 pipe on SIP-K585K5.
  * Build explicitly with DIVINUS_HISI_V5 and the matching external headers.
  * The board loader owns pinmux, sensor clock selection and cold detection. */
 #ifdef DIVINUS_HISI_V5
@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include "v5_raw.h"
 #include "ot_mipi_rx.h"
 #include "ot_sns_ctrl.h"
 #include "ss_mpi_ae.h"
@@ -31,7 +32,16 @@ static ot_isp_3a_alg_lib awb = { .lib_name = OT_AWB_LIB_NAME };
 static hal_chnstate channel;
 static pthread_mutex_t encoder_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* Clear HDR is combined in the sensor. All three profiles use one VC.
+ * Use the ordinary sensor objects: Divinus owns PHY programming. */
+static const v5_profile profiles[] = {
+    { "g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP },
+    { "g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP },
+    { "g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP },
+};
+
 static struct {
+    const v5_profile *profile;
     void *lib;
     ot_isp_sns_obj *sns;
     int (*deliver)(char, hal_vidstream *);
@@ -55,23 +65,47 @@ void v5_system_identify(void)
     chnState = &channel;
 }
 
-static int validate(const struct AppConfig *cfg)
+static unsigned int vi_mask(const v5_profile *profile)
+{
+    return UINT32_MAX << (32 - profile->bits);
+}
+
+static const v5_profile *select_profile(struct IniConfig *ini)
+{
+    char name[64], bits[16], rate[16], mask[32];
+    if (parse_param_value_n(ini, "sensor", "Sensor_type", name, sizeof(name)) ||
+        parse_param_value_n(ini, "mode", "raw_bitness", bits, sizeof(bits)) ||
+        parse_param_value_n(ini, "mipi", "lane_rate", rate, sizeof(rate)) ||
+        parse_param_value_n(ini, "vi_dev", "Mask_0", mask, sizeof(mask)))
+        return NULL;
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i) {
+        const v5_profile *p = &profiles[i];
+        char b[16], r[16], m[16];
+        snprintf(b, sizeof(b), "%u", p->bits);
+        snprintf(r, sizeof(r), "%u", p->rate);
+        snprintf(m, sizeof(m), "0x%08X", vi_mask(p));
+        if (!strcmp(name, p->object) && !strcmp(bits, b) &&
+            !strcmp(rate, r) && !strcasecmp(mask, m)) return p;
+    }
+    return NULL;
+}
+
+static int validate(const struct AppConfig *cfg, const v5_profile **profile)
 {
     /* A profile selects a known object, never an arbitrary library path. */
     static const char *const fields[][3] = {
-        {"sensor", "Sensor_type", "g_sns_imx585_obj"},
         {"sensor", "DllFile", "libsns_imx585.so"},
         {"sensor", "Mode", "WDR_MODE_NONE"},
         {"sensor", "I2cDev", "3"},
         {"mode", "input_mode", "INPUT_MODE_MIPI"},
-        {"mode", "raw_bitness", "12"},
         {"mipi", "devno", "0"},
         {"mipi", "lane_id", "0|1|2|3|-1|-1|-1|-1|"},
         {"mipi", "lane_divide_mode", "1"},
-        {"mipi", "lane_rate", "1188"},
         {"mipi", "sns_clk_src", "0"},
         {"mipi", "sns_rst_src", "0"},
         {"isp_image", "Isp_Bayer", "BAYER_RGGB"},
+        {"vi_dev", "Mask_num", "2"},
+        {"vi_dev", "Mask_1", "0x0"},
         {"vi_dev", "DevRect_w", "3840"},
         {"vi_dev", "DevRect_h", "2160"},
         {"vi_chn", "ImgRect_X", "0"},
@@ -100,6 +134,10 @@ static int validate(const struct AppConfig *cfg)
             rc = -1;
         }
     }
+    if (!rc && !(*profile = select_profile(&ini))) {
+        HAL_DANGER("v5", "Inconsistent IMX585 object, bit depth, lane rate or VI mask\n");
+        rc = -1;
+    }
     int fps;
     if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 25, 30, &fps) ||
                 fps != (int)cfg->mp4_fps)) {
@@ -114,12 +152,35 @@ static int validate(const struct AppConfig *cfg)
     HAL_DANGER("v5", "%s failed (%#x)\n", #call, (unsigned)rc_); return rc_; \
 } } while (0)
 
+static int raw_dir = -1;
+
+int v5_raw_open(const char *path)
+{
+    raw_dir = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (raw_dir < 0) HAL_ERROR("v5", "Cannot open RAW directory: %s\n", strerror(errno));
+    return 0;
+}
+
+void v5_raw_capture(void)
+{
+    if (raw_dir >= 0 && state.streaming &&
+        v5_raw_save(raw_dir, state.profile, WIDTH, HEIGHT))
+        HAL_DANGER("v5", "RAW capture failed\n");
+}
+
 static int system_init(void)
 {
     /* Online VI feeds VPSS directly. Keep four uncompressed NV21 buffers. */
     ot_vb_cfg pools = { .max_pool_cnt = 1, .common_pool = {
         { .blk_size = WIDTH * HEIGHT * 3 / 2, .blk_cnt = 4 }
     }};
+    /* When dump is enabled the capture channel needs its own Bayer buffers.
+     * Reserve enough space for full-width 16-bit samples with 32-byte alignment. */
+    if (raw_dir >= 0) {
+        pools.max_pool_cnt = 2;
+        pools.common_pool[1].blk_size = WIDTH * HEIGHT * 2;
+        pools.common_pool[1].blk_cnt = 4;
+    }
     ot_vi_vpss_mode mode = { .mode = {OT_VI_ONLINE_VPSS_ONLINE} };
     TRY(ss_mpi_vb_set_cfg(&pools));
     TRY(ss_mpi_vb_init());
@@ -134,15 +195,19 @@ static int receiver_init(void)
 {
     unsigned int zero = 0;
     lane_divide_mode_t lanes = LANE_DIVIDE_MODE_1;
+    const unsigned int bits = state.profile->bits;
+    const unsigned int dt = bits == 16 ? 0x2e : 0x2c;
+    phy_speed_t speed = { .devno = 0, .speed = state.profile->rate > 1500 ?
+        PHY_SPEED_GT1500M_BITPERSEC : PHY_SPEED_LE1500M_BITPERSEC };
     combo_dev_attr_t attr = {
         .input_mode = INPUT_MODE_MIPI, .data_rate = MIPI_DATA_RATE_X1,
         .img_rect = {0, OB_LINES, WIDTH, HEIGHT},
-        .mipi_attr = { .input_data_type = DATA_TYPE_RAW_12BIT,
+        .mipi_attr = { .input_data_type = bits == 16 ? DATA_TYPE_RAW_16BIT : DATA_TYPE_RAW_12BIT,
             .wdr_mode = OT_MIPI_WDR_MODE_NONE,
             .lane_id = {0, 1, 2, 3, -1, -1, -1, -1} }
     };
-    ext_data_type_t ext = { .num = 3, .ext_data_bit_width = {12, 12, 12},
-                            .ext_data_type = {0x37, 0x2c, 0x2c} };
+    ext_data_type_t ext = { .num = 3, .ext_data_bit_width = {bits, bits, bits},
+                            .ext_data_type = {0x37, dt, dt} };
     state.rx = open("/dev/ot_mipi_rx", O_RDWR | O_CLOEXEC);
     if (state.rx < 0) HAL_ERROR("v5", "MIPI RX: %s\n", strerror(errno));
     TRY(ioctl(state.rx, OT_MIPI_SET_HS_MODE, &lanes));
@@ -154,6 +219,7 @@ static int receiver_init(void)
     TRY(ioctl(state.rx, OT_MIPI_RESET_SENSOR, &zero));
     TRY(ioctl(state.rx, OT_MIPI_SET_DEV_ATTR, &attr));
     TRY(ioctl(state.rx, OT_MIPI_SET_EXT_DATA_TYPE, &ext));
+    TRY(ioctl(state.rx, OT_MIPI_SET_PHY_SPEED_MODE, &speed));
     TRY(ioctl(state.rx, OT_MIPI_UNRESET_MIPI, &zero));
     TRY(ioctl(state.rx, OT_MIPI_UNRESET_SENSOR, &zero));
     usleep(20000);
@@ -164,14 +230,14 @@ static int input_init(void)
 {
     ot_vi_dev_attr dev = {
         .intf_mode = OT_VI_INTF_MODE_MIPI, .work_mode = OT_VI_WORK_MODE_MULTIPLEX_1,
-        .component_mask = {0xfff00000, 0}, .scan_mode = OT_VI_SCAN_PROGRESSIVE,
+        .component_mask = {vi_mask(state.profile), 0}, .scan_mode = OT_VI_SCAN_PROGRESSIVE,
         .ad_chn_id = {-1, -1, -1, -1}, .data_seq = OT_VI_DATA_SEQ_YVYU,
         .data_type = OT_VI_DATA_TYPE_RAW, .in_size = {WIDTH, HEIGHT}
     };
     ot_vi_wdr_fusion_grp_attr fusion = { .wdr_mode = OT_WDR_MODE_NONE,
         .cache_line = HEIGHT, .pipe_id = {0} };
     ot_vi_pipe_attr pipe = { .size = {WIDTH, HEIGHT},
-        .pixel_format = OT_PIXEL_FORMAT_RGB_BAYER_12BPP,
+        .pixel_format = state.profile->format, .isp_bypass = TD_FALSE,
         .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
     ot_vi_chn_attr ch = { .size = {WIDTH, HEIGHT}, .pixel_format = YUV,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
@@ -184,6 +250,11 @@ static int input_init(void)
     TRY(ss_mpi_vi_set_wdr_fusion_grp_attr(0, &fusion));
     TRY(ss_mpi_vi_create_pipe(0, &pipe));
     state.pipe = true;
+    ot_vi_pipe_attr actual;
+    TRY(ss_mpi_vi_get_pipe_attr(0, &actual));
+    if (actual.pixel_format != pipe.pixel_format || actual.compress_mode != pipe.compress_mode ||
+        actual.isp_bypass || actual.size.width != WIDTH || actual.size.height != HEIGHT)
+        HAL_ERROR("v5", "VI pipe disagrees with sensor profile\n");
     TRY(ss_mpi_vi_start_pipe(0));
     state.running = true;
     TRY(ss_mpi_vi_set_chn_attr(0, 0, &ch));
@@ -360,10 +431,10 @@ static void *video_run(void *arg)
 
 int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
 {
-    if (state.lib || !deliver || validate(cfg)) return -1;
+    if (state.lib || !deliver || validate(cfg, &state.profile)) return -1;
     state.lib = dlopen("/usr/lib/sensors/libsns_imx585.so", RTLD_NOW | RTLD_LOCAL);
     if (!state.lib) HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
-    state.sns = dlsym(state.lib, "g_sns_imx585_obj");
+    state.sns = dlsym(state.lib, state.profile->object);
     state.deliver = deliver;
     if (!state.sns || !state.sns->pfn_set_bus_info || !state.sns->pfn_register_callback ||
         !state.sns->pfn_un_register_callback || system_init() || receiver_init() ||
@@ -374,8 +445,9 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
     }
     state.streaming = true;
     strcpy(sensor, "imx585");
-    HAL_INFO("v5", "IMX585 I2C3 RAW12 RGGB 3840x2160@%u H265 VBR %u kbps GOP %u\n",
-        cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop);
+    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u H265 VBR %u kbps GOP %u sensor=%s lane=%u\n",
+        state.profile->bits, cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop,
+        state.profile->object, state.profile->rate);
     return 0;
 }
 
@@ -422,6 +494,8 @@ int v5_stop(void)
     if (state.lib) dlclose(state.lib);
     state.lib = NULL;
     state.sns = NULL;
+    if (raw_dir >= 0) close(raw_dir);
+    raw_dir = -1;
     return failed;
 }
 #endif

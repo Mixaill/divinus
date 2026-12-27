@@ -18,6 +18,14 @@
 rtsp_handle rtspHandle;
 volatile char graceful = 0, keepRunning = 1;
 
+#ifdef DIVINUS_HISI_V5
+static volatile sig_atomic_t raw_requested;
+static void request_raw(int signo) {
+    (void)signo;
+    raw_requested = 1;
+}
+#endif
+
 void handle_error(int signo) {
     char msg[64];
     sprintf(msg, "Error occured (%d)! Quitting...\n", signo);
@@ -52,6 +60,14 @@ int main(int argc, char *argv[]) {
         sigaction(SIGQUIT, &sa, NULL);
         sigaction(SIGTERM, &sa, NULL);
 
+#ifdef DIVINUS_HISI_V5
+        if (argc != 1 && (argc != 3 || strcmp(argv[1], "--raw-dir")))
+            HAL_ERROR("v5", "Usage: divinus [--raw-dir EXISTING_DIRECTORY]\n");
+        if (argc == 3 && v5_raw_open(argv[2])) return EXIT_FAILURE;
+        sa.sa_handler = argc == 3 ? request_raw : SIG_IGN;
+        sa.sa_flags = SA_RESTART;
+        if (sigaction(SIGUSR1, &sa, NULL)) return EXIT_FAILURE;
+#endif
         sa.sa_handler = SIG_IGN;
         sigaction(SIGPIPE, &sa, NULL);
     }
@@ -112,6 +128,12 @@ int main(int argc, char *argv[]) {
 
     while (keepRunning) {
         if (app_config.rtsp_enable) rtsp_tick(rtspHandle);
+#ifdef DIVINUS_HISI_V5
+        if (raw_requested) {
+            raw_requested = 0;
+            v5_raw_capture();
+        }
+#endif
         watchdog_reset();
         sleep(1);
     }
