@@ -1,4 +1,5 @@
 #include "region.h"
+#include <math.h>
 
 osd osds[MAX_OSD];
 
@@ -113,9 +114,9 @@ void region_fill_formatted(char* str) {
         else if (str[ipos + 1] == 'T')
         {
             ipos++;
-            char s[8];
+            char s[16] = "N/A";
             float t = hal_temperature_read();
-            sprintf(s, "%.1f", t);
+            if (isfinite(t)) snprintf(s, sizeof(s), "%.1f", t);
             region_append(out, sizeof(out), &opos, s);
         }
         else if (str[ipos + 1] == 't')

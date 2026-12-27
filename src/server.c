@@ -1,4 +1,5 @@
 #include "server.h"
+#include <math.h>
 
 #define HTTP_MAX_CLIENTS 50
 #define HTTP_MIN_BUF_SIZE 4096
@@ -1625,7 +1626,10 @@ void respond_request(http_request_t *req) {
     if (EQUALS(req->uri, "/api/status")) {
         struct sysinfo si;
         sysinfo(&si);
-        char memory[16], uptime[48];
+        char memory[16], uptime[48], temperature[24] = "N/A";
+        float temp = hal_temperature_read();
+        if (isfinite(temp))
+            snprintf(temperature, sizeof(temperature), "%.1f\u00B0C", temp);
         short free = (si.freeram + si.bufferram) / 1024 / 1024;
         short total = si.totalram / 1024 / 1024;
         sprintf(memory, "%d/%dMB", total - free, total);
@@ -1641,9 +1645,9 @@ void respond_request(http_request_t *req) {
             "Connection: close\r\n"
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
-            "\"sensor\":\"%s\",\"temp\":\"%.1f\u00B0C\",\"uptime\":\"%s\"}",
+            "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,
-            memory, sensor, hal_temperature_read(), uptime);
+            memory, sensor, temperature, uptime);
         send_and_close(req->clntFd, response, respLen);
         return;
     }

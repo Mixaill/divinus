@@ -1,4 +1,5 @@
 #include "check.h"
+#include <math.h>
 #include "app_config.h"
 #include "hal/globals.h"
 #include "region.h"
@@ -8,7 +9,8 @@
 struct AppConfig app_config;
 volatile char keepRunning = 0;
 hal_platform plat;
-float hal_temperature_read(void) { return 42.5f; }
+static float temp = 42.5f;
+float hal_temperature_read(void) { return temp; }
 hal_bitmap text_create_rendered(const char *font, double size, const char *text,
     int color, int outline, double thick) {
     hal_bitmap b = {0};
@@ -34,6 +36,9 @@ int main(void) {
     CHECK(!strcmp(buf, "cost $5"));
     expand(buf, sizeof(buf), "$T C");
     CHECK(!strcmp(buf, "42.5 C"));
+    temp = NAN;
+    expand(buf, sizeof(buf), "$T");
+    CHECK(!strcmp(buf, "N/A"));
     expand(buf, sizeof(buf), "$t");
     CHECK(strlen(buf) == 19);
 

@@ -10,6 +10,8 @@ divinus: $(OBJ)
 $(OBJ): $(SRC:%.c=%.o)
 	$(CC) $^ -rdynamic $(OPT) -DGIT_REV=\"$(GIT_REV)\" -o $@
 
+server.o: ../res/index.html
+
 %.o: %.c Makefile
 	$(CC) -c $< $(OPT) -DGIT_REV=\"$(GIT_REV)\" -o $@
 

@@ -57,7 +57,8 @@ Configures ISP (image signal processor) parameters.
 
 #### `/api/status`
 
-Gets live system status information.
+Gets live system status information. The `temp` string contains the SoC
+temperature in degrees Celsius or `N/A` when no reading is available.
 
 | Method | Parameters | Description                |
 |--------|------------|----------------------------|
@@ -69,6 +70,7 @@ Gets live system status information.
   "chip": "GK7205V300",
   "loadavg": [0.05, 0.07, 0.06],
   "memory": "62/121MB",
+  "temp": "42.0°C",
   "sensor": "imx335",
   "uptime": "7 days, 14:08:57"
 }
