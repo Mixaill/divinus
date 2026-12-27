@@ -146,50 +146,6 @@ static bool record_write_locked(const void *data, size_t len) {
     return true;
 }
 
-/* Guards against NALU offsets and lengths that would read past the pack or
- * underflow "length - scLen". */
-static bool record_feed_nalu(unsigned char *data, unsigned int len,
-    const hal_vidnalu *nalu, char isH265) {
-    unsigned int offset = nalu->offset;
-    unsigned int nalu_len = nalu->length;
-    unsigned int scLen;
-    const char *payload;
-    unsigned int payload_len;
-
-    if (offset > len || nalu_len > len - offset) return false;
-    if (nalu_len <= 3 || offset + 3 > len) return false;
-
-    scLen = (data[offset + 2] == 1) ? 3 : 4;
-    if (nalu_len <= scLen) return false;
-
-    payload = (const char *)data + offset + scLen;
-    payload_len = nalu_len - scLen;
-
-    switch (nalu->type) {
-        case NalUnitType_SPS:
-        case NalUnitType_SPS_HEVC:
-            if (payload_len <= UINT16_MAX) mp4_set_sps(payload, payload_len, isH265);
-            break;
-        case NalUnitType_PPS:
-        case NalUnitType_PPS_HEVC:
-            if (payload_len <= UINT16_MAX) mp4_set_pps(payload, payload_len, isH265);
-            break;
-        case NalUnitType_VPS_HEVC:
-            if (payload_len <= UINT16_MAX) mp4_set_vps(payload, payload_len);
-            break;
-        case NalUnitType_CodedSliceIdr:
-        case NalUnitType_CodedSliceAux:
-            mp4_set_slice(payload, payload_len, 1);
-            return true;
-        case NalUnitType_CodedSliceNonIdr:
-            mp4_set_slice(payload, payload_len, 0);
-            return true;
-        default:
-            break;
-    }
-    return false;
-}
-
 static bool record_emit_fragment_locked(void) {
     struct BitBuf buf;
 
@@ -339,57 +295,27 @@ time_t record_start_time(void) {
     return start;
 }
 
-/**
- * Ingests a video stream into the current recording
- * @param stream Pointer to the hal_vidstream carrying the NALU packs
- * @param isH265 1 if H.265 (HEVC), 0 for H.264 (AVC)
- */
-void record_ingest_stream(hal_vidstream *stream, char isH265) {
-    if (!stream) return;
-
+/* Called with mp4Mtx held. The HTTP stream and file share the encoded
+ * fragment, but have independent decode times and offsets. */
+void record_ingest_fragment(bool keyframe) {
     pthread_mutex_lock(&recordMtx);
-    if (!recordActive || !recordFile) {
-        pthread_mutex_unlock(&recordMtx);
-        return;
+    if (!recordActive || !recordFile || (!recordState.header_sent && !keyframe))
+        goto out;
+
+    /* Keep a whole GOP together. Size and duration are rotation targets. */
+    if (keyframe && recordState.header_sent && record_should_rotate_locked() &&
+        !record_rotate_locked())
+        goto failed;
+    if (!record_emit_fragment_locked()) {
+        HAL_DANGER("record", "Stopping recording after a write failure!\n");
+        goto failed;
     }
-
-    for (unsigned int i = 0; i < stream->count; ++i) {
-        hal_vidpack *pack = &stream->pack[i];
-        unsigned char *pack_data;
-        unsigned int pack_len;
-
-        if (pack->length <= pack->offset) continue;
-        pack_len = pack->length - pack->offset;
-        pack_data = pack->data + pack->offset;
-
-        bool gotSlice = false;
-        for (int j = 0; j < pack->naluCnt; j++)
-            if (record_feed_nalu(pack_data, pack_len, &pack->nalu[j], isH265))
-                gotSlice = true;
-
-        /* A pack that carries only parameter sets makes no new fragment;
-         * writing then would repeat the previous frame and its audio. */
-        if (!gotSlice) continue;
-
-        if (!record_emit_fragment_locked()) {
-            HAL_DANGER("record", "Stopping recording after a write failure!\n");
-            record_close_locked();
-            recordActive = false;
-            recordStartTime = 0;
-            pthread_mutex_unlock(&recordMtx);
-            return;
-        }
-
-        /* Rotate between fragments so a segment never splits a moof from its
-         * mdat, and the next one starts with a fresh header. */
-        if (record_should_rotate_locked() && !record_rotate_locked()) {
-            recordActive = false;
-            recordStartTime = 0;
-            pthread_mutex_unlock(&recordMtx);
-            return;
-        }
-    }
-
     record_flush_locked();
+    goto out;
+failed:
+    record_close_locked();
+    recordActive = false;
+    recordStartTime = 0;
+out:
     pthread_mutex_unlock(&recordMtx);
 }

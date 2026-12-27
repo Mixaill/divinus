@@ -259,6 +259,7 @@ void close_mjpeg_clients(void) {
 }
 
 void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
+    bool recording = record_active();
     char anyClient = 0;
     pthread_mutex_lock(&client_fds_mutex);
     for (unsigned int i = 0; i < HTTP_MAX_CLIENTS; ++i)
@@ -267,7 +268,9 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
 
     for (unsigned int i = 0; i < stream->count; ++i) {
         hal_vidpack *pack = &stream->pack[i];
+        if (!pack->data || pack->offset >= pack->length) continue;
         unsigned char *pack_data = pack->data + pack->offset;
+        unsigned int pack_len = pack->length - pack->offset;
 
         if (plat == HAL_PLATFORM_AK)
             mp4_set_timestamp(pack->timestamp);
@@ -278,7 +281,11 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
         for (char j = 0; j < pack->naluCnt; j++) {
             /* nalu[].offset points at the start code, which is 3 or 4
              * bytes depending on the encoder; the muxer wants the payload. */
+            const hal_vidnalu *n = &pack->nalu[j];
+            if (n->offset >= pack_len || n->length > pack_len - n->offset || n->length <= 3)
+                continue;
             unsigned int scLen = (pack_data[pack->nalu[j].offset + 2] == 1) ? 3 : 4;
+            if (n->length <= scLen) continue;
             if ((pack->nalu[j].type == NalUnitType_SPS || pack->nalu[j].type == NalUnitType_SPS_HEVC)
                 && pack->nalu[j].length > scLen && pack->nalu[j].length <= UINT16_MAX)
                 mp4_set_sps(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen, isH265);
@@ -287,7 +294,7 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
                 mp4_set_pps(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen, isH265);
             else if (pack->nalu[j].type == NalUnitType_VPS_HEVC && pack->nalu[j].length <= UINT16_MAX)
                 mp4_set_vps(pack_data + pack->nalu[j].offset + scLen, pack->nalu[j].length - scLen);
-            else if (!anyClient)
+            else if (!anyClient && !recording)
                 continue;
             else {
                 int type = pack->nalu[j].type;
@@ -303,7 +310,9 @@ void send_mp4_to_client(char index, hal_vidstream *stream, char isH265) {
                     gotSlice = key ? KEY_SLICE : DELTA_SLICE;
             }
         }
-        if (!anyClient || !gotSlice) continue;
+        if (!gotSlice) continue;
+        if (recording) record_ingest_fragment(gotSlice == KEY_SLICE);
+        if (!anyClient) continue;
 
         static enum BufError err;
         char len_buf[50];

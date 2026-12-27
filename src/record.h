@@ -21,4 +21,4 @@ bool record_start(void);
 void record_stop(void);
 bool record_active(void);
 time_t record_start_time(void);
-void record_ingest_stream(hal_vidstream *stream, char isH265);
+void record_ingest_fragment(bool keyframe);
