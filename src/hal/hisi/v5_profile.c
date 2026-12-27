@@ -48,6 +48,25 @@ _Static_assert(sizeof(options) / sizeof(*options) == COUNT, "incomplete startup 
 static int active[COUNT], saved[COUNT];
 static bool initialized;
 
+static bool parse(const struct option *o, const char *value, int *out)
+{
+    if (o->choices) {
+        for (int i = 0; i <= o->max; ++i)
+            if (!strcmp(o->choices[i], value)) {
+                *out = i;
+                return true;
+            }
+        return false;
+    }
+    bool negative = value[0] == '-';
+    unsigned n;
+    if (negative && o->min >= 0) return false;
+    if (!v5_number(value + negative, negative ? 1 : 0, negative ? -o->min : o->max, &n))
+        return false;
+    *out = negative ? -(int)n : (int)n;
+    return *out >= o->min && *out <= o->max;
+}
+
 static void init(void)
 {
     if (initialized) return;
@@ -60,6 +79,26 @@ static void init(void)
         c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_bitrate
     };
     _Static_assert(sizeof(values) == sizeof(saved), "startup values");
+    /* app_config_parse skips the details of disabled outputs. Read their
+     * saved options too so re-enabling one does not reset its settings. */
+    if (!values[JPEG] || !values[MJPEG] || !values[AUDIO]) {
+        FILE *f = fopen(app_config_path, "r");
+        struct IniConfig ini = {0};
+        if (open_config(&ini, &f)) {
+            if (!find_sections(&ini)) {
+                for (unsigned i = JW; i < COUNT; ++i) {
+                    if (i == MJPEG || i == AUDIO ||
+                        values[i < MJPEG ? JPEG : i < AUDIO ? MJPEG : AUDIO]) continue;
+                    char buf[32];
+                    int v;
+                    const struct option *o = &options[i];
+                    if (!parse_param_value_n(&ini, o->section, o->key, buf, sizeof(buf)) &&
+                        parse(o, buf, &v)) values[i] = v;
+                }
+            }
+            free(ini.str);
+        }
+    }
     memcpy(active, values, sizeof(active));
     memcpy(saved, values, sizeof(saved));
     initialized = true;
@@ -94,25 +133,6 @@ int v5_profile_status(char *out, size_t size)
         memcmp(active, saved, sizeof(active)) ? "true" : "false", v5_sensor_fps(),
         audio_available() ? "true" : "false");
     return n < 0 ? -1 : (int)used + n;
-}
-
-static bool parse(const struct option *o, const char *value, int *out)
-{
-    if (o->choices) {
-        for (int i = 0; i <= o->max; ++i)
-            if (!strcmp(o->choices[i], value)) {
-                *out = i;
-                return true;
-            }
-        return false;
-    }
-    bool negative = value[0] == '-';
-    unsigned n;
-    if (negative && o->min >= 0) return false;
-    if (!v5_number(value + negative, negative ? 1 : 0, negative ? -o->min : o->max, &n))
-        return false;
-    *out = negative ? -(int)n : (int)n;
-    return *out >= o->min && *out <= o->max;
 }
 
 enum v5_result v5_profile_write(char *form)
