@@ -100,7 +100,7 @@
 
 		.loading .panel:not(#live) .cont > :not(h2) { display: none; }
 		.loading .panel:not(#live) .cont::after { content: "Loading settings…"; }
-		.menu a[hidden], .video-settings #generic-night { display: none; }
+		.menu a[hidden], #live .btn[hidden], .video-settings #generic-night { display: none; }
 		#video-form, .video-settings #media .cont > .row, .video-settings #media .cont > .actions,
 		.video-settings .panel:not(#live) .cont > .actions button,
 		.video-settings a[href^="javascript:"] { display: none; }
@@ -326,12 +326,105 @@
 			apiRead('time');
 		}
 
+		// Prefer MSE for predictable buffering and fall back to native HLS.
+		// The local playlist has a fixed init segment and independent AVC GOPs.
+		async function playHls(video, message) {
+			var url = '/live.m3u8';
+			if ((!window.MediaSource || !window.AbortController ||
+				!MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d001f"')) &&
+				video.canPlayType('application/vnd.apple.mpegurl')) {
+				video.src = url;
+				return;
+			}
+			if (!window.MediaSource || !window.AbortController) {
+				message.textContent = 'HLS is unavailable in this browser. Try MJPEG.';
+				return;
+			}
+			var cancel = new AbortController();
+			var source = new MediaSource();
+			var objectUrl = URL.createObjectURL(source);
+			var signal = cancel.signal;
+			video.release = function() {
+				cancel.abort();
+				URL.revokeObjectURL(objectUrl);
+			};
+			function event(target, name) {
+				return new Promise(function(resolve, reject) {
+					function finish(e) {
+						target.removeEventListener(name, finish);
+						target.removeEventListener('error', finish);
+						signal.removeEventListener('abort', finish);
+						if (e.type == name) resolve();
+						else reject(new Error(e.type));
+					}
+					target.addEventListener(name, finish);
+					target.addEventListener('error', finish);
+					signal.addEventListener('abort', finish);
+				});
+			}
+			async function get(path) {
+				var response = await fetch(path, {signal:signal, cache:'no-store', mode:'same-origin'});
+				if (!response.ok) throw new Error('HTTP ' + response.status);
+				return response;
+			}
+			var buffer, last = -1;
+			try {
+				var opening = event(source, 'sourceopen');
+				video.src = objectUrl;
+				await opening;
+				while (!signal.aborted) {
+					var list = await (await get(url)).text();
+					var parts = list.match(/^\/hls\/\d+\.m4s$/gm);
+					if (!parts) throw new Error('Empty playlist');
+					if (!buffer) {
+						var init = new Uint8Array(await (await get('/hls/init.mp4')).arrayBuffer());
+						var i = 0;
+						while (i + 8 <= init.length && !(init[i] == 97 && init[i+1] == 118 &&
+							init[i+2] == 99 && init[i+3] == 67)) ++i;
+						if (i + 8 > init.length) throw new Error('Missing avcC');
+						var codec = Array.from(init.slice(i + 5, i + 8),
+							function(b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+						buffer = source.addSourceBuffer('video/mp4; codecs="avc1.' + codec + '"');
+						buffer.appendBuffer(init);
+						await event(buffer, 'updateend');
+						parts = parts.slice(-2);
+					}
+					for (var part of parts) {
+						var number = Number(part.slice(5, -4));
+						if (number <= last) continue;
+						var data = await (await get(part)).arrayBuffer();
+						buffer.appendBuffer(data);
+						await event(buffer, 'updateend');
+						var ranges = buffer.buffered;
+						if (ranges.length) {
+							var end = ranges.end(ranges.length - 1);
+							var start = ranges.start(ranges.length - 1);
+							if (last < 0 || (!video.paused && (video.currentTime < start || end - video.currentTime > 5)))
+								video.currentTime = Math.max(start, end - 1.5);
+							if (end - ranges.start(0) > 20) {
+								buffer.remove(0, end - 12);
+								await event(buffer, 'updateend');
+							}
+						}
+						last = number;
+					}
+					await new Promise(function(resolve) { setTimeout(resolve, 500); });
+				}
+			} catch (error) {
+				if (!signal.aborted) {
+					video.release();
+					message.textContent = 'HLS playback interrupted. Reopen HLS or try MJPEG.';
+				}
+			}
+		}
+
 		function setSource(id, src) {
 			var frame = document.getElementById(id);
 			var message = document.getElementById('live-message');
 			var old = frame.firstElementChild;
 			if (old) {
-				old.onerror = old.onplaying = old.onload = null;
+				old.onerror = old.onplaying = old.onload = old.onwaiting = null;
+				if (old.release) old.release();
 				if (old.pause) old.pause();
 				old.removeAttribute('src');
 				if (old.load) old.load();
@@ -339,18 +432,23 @@
 			}
 			message.textContent = '';
 			if (!src) return;
-			var video = src === 'video.mp4';
+			var hls = src === 'live.m3u8';
+			var video = hls || src === 'video.mp4';
 			var player = document.createElement(video ? 'video' : 'img');
 			player.id = 'player';
 			message.textContent = 'Connecting…';
 			player.onerror = function() {
-				message.textContent = video ? 'Video playback failed. Check browser codec support or try MJPEG.' :
+				if (player.release) player.release();
+				message.textContent = video ? (src == 'video.mp4' && !document.getElementById('hls-preview').hidden ?
+					'MP4 requires HEVC support. Try HLS or MJPEG.' : 'Video playback failed. Try MJPEG.') :
 					'MJPEG preview unavailable. Check the camera settings.';
 			};
 			if (video) {
 				player.controls = true;
 				player.muted = player.autoplay = player.playsInline = true;
-				player.onplaying = function() { message.textContent = 'MP4 · Live'; };
+				player.onplaying = function() {
+					message.textContent = (hls ? 'HLS' : 'MP4') + ' · ' + player.videoWidth + ' × ' + player.videoHeight;
+				};
 				player.onwaiting = function() { message.textContent = 'Buffering…'; };
 			} else {
 				player.alt = 'Live preview';
@@ -359,7 +457,8 @@
 				};
 			}
 			frame.appendChild(player);
-			player.src = src;
+			if (hls) playHls(player, message);
+			else player.src = src;
 		}
 
 		function toggleRecord(btn) {
@@ -406,6 +505,10 @@
 			apiRead('status', function(status) {
 				if (document.body.classList.contains('loading')) {
 					document.body.classList.remove('loading');
+					if (status.hls) {
+						document.getElementById('hls-preview').hidden = false;
+						document.getElementById('mp4-preview').classList.remove('primary');
+					}
 					if (status.video_settings) {
 						setupVideoSettings();
 						if (status.night_settings) setupNightSettings();
@@ -618,7 +721,8 @@
 			<div id="preview"></div>
 			<p id="live-message" role="status"></p>
 			<div class="actions">
-				<button type="button" class="btn primary" onclick="setSource('preview', 'video.mp4')">MP4</button>
+				<button type="button" class="btn primary" id="hls-preview" hidden onclick="setSource('preview', 'live.m3u8')">HLS</button>
+				<button type="button" class="btn primary" id="mp4-preview" onclick="setSource('preview', 'video.mp4')">MP4</button>
 				<button type="button" class="btn" id="mjpeg-preview" onclick="setSource('preview', 'mjpeg')">MJPEG</button>
 				<button type="button" class="btn" onclick="setSource('preview', '')">Stop</button>
 				<a href="#status" class="btn">Close</a>
