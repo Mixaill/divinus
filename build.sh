@@ -37,6 +37,13 @@ if [ "$1" = "hisi-v5" ]; then
     CC=${CC:-aarch64-openipc-linux-musl-gcc}
     libs="-lss_mpi -lss_mpi_sysbind -lss_mpi_sysmem -lss_mpi_isp -lss_mpi_ae -lss_mpi_awb -lot_mpi_isp"
     libs="$libs -lsecurec -lacs -lbnr -lcalcflicker -ldehaze -ldrc -lextend_stats -lir_auto -lldci"
+    if [ -n "$WEBRTC_PREFIX" ]; then
+        rtc=$(realpath -e "$WEBRTC_PREFIX") || exit 1
+        OPT="$OPT -DDIVINUS_WEBRTC -DRTC_STATIC -DRTC_ENABLE_WEBSOCKET=0 -I$rtc/include"
+        libs="$libs -L$rtc/lib -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-Bstatic"
+        libs="$libs -ldatachannel -ljuice -lusrsctp -lsrtp2 -lmbedtls -lmbedx509 -lmbedcrypto"
+        libs="$libs -lstdc++ -lgcc_eh -lgcc -Wl,-Bdynamic"
+    fi
     inc=$(realpath -e "$HISI_V5_INCLUDE") || exit 1
     lib=$(realpath -e "$HISI_V5_LIB") || exit 1
     exec make -B -j "${JOBS:-$(nproc)}" -C src CC="$CC" \
