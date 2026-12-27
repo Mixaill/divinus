@@ -274,6 +274,23 @@ Other platforms use the following query parameters.
 
 #### `/api/osd/{id}`
 
+With `osd_slots` in the status response, slot numbers start at zero.
+On Hi3519DV500 send a complete URL-encoded POST with the same headers as
+`/api/settings`. The following example changes a single text overlay.
+
+```text
+action=apply&text=Camera+1&font=UbuntuMono-Regular&posx=16&posy=16&size=32&opal=255&color=%23ffffff&outl=%23000000&thick=0
+```
+
+Set `text=` to clear the label. Use `action=save` to persist one slot.
+Text is limited to 79 UTF-8 bytes. Double quotes, semicolons, number signs,
+control characters and trailing spaces are disallowed in labels. Use an
+installed font basename without the .ttf extension. Both colors are #RRGGBB,
+quantized to five bits per component. File paths and uploads are unavailable
+through this form.
+
+The generic backends use the following interface.
+
 Configures text or image overlays by their ID (0-9 at the moment).
 
 | Method | Parameters | Description                                        |

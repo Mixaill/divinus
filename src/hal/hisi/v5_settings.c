@@ -44,7 +44,7 @@ bool v5_parse_form(char *form, struct v5_field *fields, unsigned count, bool *sa
     while (form) {
         char *key = strsep(&form, "&");
         char *value = strchr(key, '=');
-        if (!value || !value[1]) return false;
+        if (!value || (!value[1] && strncmp(key, "text=", 5))) return false;
         *value++ = 0;
         if (!strcmp(key, "action")) {
             if (action) return false;
@@ -85,6 +85,17 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
                 seen |= 1u << i;
             }
         }
+        /* OSD entries are optional. Insert absent keys in the existing
+         * section and keep other slots and any following section intact. */
+        if (boundary && !strcmp(section, "osd")) {
+            for (unsigned i = 0; i < count; ++i) {
+                if (strcmp(fields[i].section, section) || (seen & (1u << i))) continue;
+                if (fprintf(out, "%s%*s%s: %s\n", newline ? "" : "\n", (int)indent, "",
+                            fields[i].key, fields[i].value) < 0) goto done;
+                newline = true;
+                seen |= 1u << i;
+            }
+        }
         if (length < 0) break;
         newline = line[length - 1] == '\n';
         char *key = line + strspn(line, " \t");
@@ -112,6 +123,10 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
             value++;
             value += strspn(value, " \t");
             const char *end = value + strcspn(value, " \t;#\r\n");
+            if (!strcmp(section, "osd") && strstr(fields[i].key, "_text")) {
+                end = value + strcspn(value, ";#\r\n");
+                while (end > value && (end[-1] == ' ' || end[-1] == '\t')) --end;
+            }
             if (fprintf(out, "%.*s%s%s", (int)(value - line), line, fields[i].value, end) < 0)
                 goto done;
             break;

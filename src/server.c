@@ -4,6 +4,7 @@
 #include "hal/hisi/v5_settings.h"
 #include "hal/hisi/v5_night.h"
 #include "hal/hisi/v5_hls.h"
+#include "hal/hisi/v5_osd.h"
 #endif
 
 #define HTTP_MAX_CLIENTS 50
@@ -660,7 +661,7 @@ static int video_status(char *out, size_t size)
 }
 
 static void camera_settings(http_request_t *req, int (*read_status)(char *, size_t),
-                            enum v5_result (*write_form)(char *))
+                            enum v5_result (*write_form)(char *), int overlay)
 {
     char response[1536], values[1024];
     bool writable = app_config.web_enable_auth && !app_config.web_auth_skiplocal &&
@@ -672,12 +673,12 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
             send_http_error(req->clntFd, 403);
             return;
         }
-        if (req->paysize <= 0 || req->paysize > 160 ||
+        if (req->paysize <= 0 || req->paysize > (overlay >= 0 ? 512 : 160) ||
             req->total - req->header_len != req->paysize ||
             memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
-            rc = write_form(req->payload);
+            rc = overlay >= 0 ? v5_osd_write(overlay, req->payload) : write_form(req->payload);
     }
 
     const char *status = rc == V5_OK ? "200 OK" :
@@ -688,7 +689,8 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
                         rc == V5_IO_ERROR ? "Cannot save the configuration file" :
                         rc == V5_DRIVER_ERROR ? "Camera rejected the settings" :
                         rc == V5_ROLLBACK_ERROR ? "Rollback failed. Check camera state." : "";
-    int len = read_status(values, sizeof(values));
+    int len = overlay >= 0 ? v5_osd_status(overlay, values, sizeof(values)) :
+                              read_status(values, sizeof(values));
     if (len < 0 || (size_t)len >= sizeof(values)) {
         send_http_error(req->clntFd, 500);
         return;
@@ -832,12 +834,12 @@ void respond_request(http_request_t *req) {
 
 #ifdef DIVINUS_HISI_V5
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/settings") && !req->query) {
-        camera_settings(req, video_status, v5_settings_write);
+        camera_settings(req, video_status, v5_settings_write, -1);
         return;
     }
     if (plat == HAL_PLATFORM_V5 && app_config.night_mode_enable &&
         EQUALS(req->uri, "/api/night") && !req->query) {
-        camera_settings(req, v5_night_status, v5_night_write);
+        camera_settings(req, v5_night_status, v5_night_write, -1);
         return;
     }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->method, "GET") &&
@@ -857,6 +859,16 @@ void respond_request(http_request_t *req) {
         }
         free(body.buf);
         req->clntFd = -1;
+        return;
+    }
+    if (plat == HAL_PLATFORM_V5 && app_config.osd_enable &&
+        STARTS_WITH(req->uri, "/api/osd/") && !req->query) {
+        const char *slot = req->uri + 9;
+        if (*slot < '0' || *slot >= '0' + V5_OSD_COUNT || slot[1]) {
+            send_http_error(req->clntFd, 404);
+            return;
+        }
+        camera_settings(req, NULL, NULL, *slot - '0');
         return;
     }
     /* Generic reconfiguration would tear down the DV500 pipeline. */
@@ -1712,12 +1724,13 @@ void respond_request(http_request_t *req) {
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
 #ifdef DIVINUS_HISI_V5
-            "\"hls\":true,\"video_settings\":true,\"night_settings\":%s,"
+            "\"osd_slots\":%u,\"hls\":true,\"video_settings\":true,\"night_settings\":%s,"
 #endif
             "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,
             memory,
 #ifdef DIVINUS_HISI_V5
+            app_config.osd_enable ? V5_OSD_COUNT : 0,
             app_config.night_mode_enable ? "true" : "false",
 #endif
             sensor, temperature, uptime);

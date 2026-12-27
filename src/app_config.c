@@ -447,7 +447,12 @@ enum ConfigError app_config_parse(void) {
             sprintf(param, "reg%d_img", i);
             parse_param_value_n(&ini, "osd", param, osds[i].img, sizeof(osds[i].img));
             sprintf(param, "reg%d_text", i);
-            parse_param_value_n(&ini, "osd", param, osds[i].text, sizeof(osds[i].text));
+            /* The YAML representation can include a pair of enclosing quotes. */
+            char label[sizeof(osds[i].text) + 2] = {0};
+            if (parse_param_value_n(&ini, "osd", param, label, sizeof(label)) == CONFIG_OK) {
+                if (strlen(label) >= sizeof(osds[i].text)) goto RET_ERR;
+                strcpy(osds[i].text, label);
+            }
             sprintf(param, "reg%d_font", i);
             parse_param_value_n(&ini, "osd", param, osds[i].font, sizeof(osds[i].font));
             sprintf(param, "reg%d_opal", i);
