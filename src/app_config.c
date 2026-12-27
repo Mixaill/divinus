@@ -644,21 +644,21 @@ enum ConfigError app_config_parse(void) {
 
     parse_bool(&ini, "http_post", "enable", &app_config.http_post_enable);
     if (app_config.http_post_enable) {
-        err = parse_param_value(
-            &ini, "http_post", "host", app_config.http_post_host);
+        err = parse_param_value_n(&ini, "http_post", "host",
+            app_config.http_post_host, sizeof(app_config.http_post_host));
         if (err != CONFIG_OK)
             goto RET_ERR;
-        err = parse_param_value(
-            &ini, "http_post", "url", app_config.http_post_url);
+        err = parse_param_value_n(&ini, "http_post", "url",
+            app_config.http_post_url, sizeof(app_config.http_post_url));
         if (err != CONFIG_OK)
             goto RET_ERR;
 
-        err = parse_param_value(
-            &ini, "http_post", "login", app_config.http_post_login);
+        err = parse_param_value_n(&ini, "http_post", "login",
+            app_config.http_post_login, sizeof(app_config.http_post_login));
         if (err != CONFIG_OK)
             goto RET_ERR;
-        err = parse_param_value(
-            &ini, "http_post", "password", app_config.http_post_password);
+        err = parse_param_value_n(&ini, "http_post", "password",
+            app_config.http_post_password, sizeof(app_config.http_post_password));
         if (err != CONFIG_OK)
             goto RET_ERR;
 

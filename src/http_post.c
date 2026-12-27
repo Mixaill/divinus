@@ -1,125 +1,124 @@
 #include "http_post.h"
+#include <errno.h>
 
 pthread_t httpPostPid = 0;
 
-int http_post_send(hal_jpegdata *jpeg) {
-    char *host_addr = app_config.http_post_host;
-
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sockfd == -1)
-        HAL_ERROR("http_post", "Socket creation failed!\n");
-
-    struct addrinfo *server_addr = NULL;
-    int ret = getaddrinfo(host_addr, "80", NULL, &server_addr);
-    if (!ret) {
-        const struct addrinfo *r;
-        for (r = server_addr; r != NULL || ret != 0; r = r->ai_next)
-            ret = connect(sockfd, server_addr->ai_addr, server_addr->ai_addrlen);
-        HAL_INFO("http_post", "Successfully connected to %s!\n", host_addr);
-
-        char time_url[256];
-        {
-            time_t timer;
-            time(&timer);
-            struct tm tm_buf, *tm_info = localtime_r(&timer, &tm_buf);
-            size_t time_len = strftime(
-                time_url, sizeof(time_url), app_config.http_post_url, tm_info);
-            time_url[time_len++] = 0;
-        }
-        {
-            char header_buf[1024];
-            int buf_len = sprintf(
-                header_buf,
-                "PUT %s HTTP/1.1\r\n"
-                "Host: %s\r\n"
-                "User-Agent: Camera openipc.org\r\n"
-                "Accept: */*\r\n"
-                "Content-Type: image/jpeg\r\n"
-                "Content-Length: %u\r\n",
-                time_url, host_addr, jpeg->jpegSize);
-            write(sockfd, header_buf, buf_len);
-
-            if (strlen(app_config.http_post_login) > 0 &&
-                strlen(app_config.http_post_password) > 0) {
-                char log_pass[128];
-                int log_pass_len = sprintf(
-                    log_pass, "%s:%s", app_config.http_post_login,
-                    app_config.http_post_password);
-                char base64buf[1024];
-                int base64_len =
-                    base64_encode(base64buf, log_pass, log_pass_len);
-                base64buf[base64_len++] = 0;
-                int buf_len = sprintf(
-                    header_buf, "Authorization: Basic %s\r\n", base64buf);
-                write(sockfd, header_buf, buf_len);
-            }
-            write(sockfd, "\r\n", 2);
-            write(sockfd, jpeg->data, jpeg->jpegSize);
-
-            char replay[1024];
-            int len = read(sockfd, replay, 1024);
-        }
-
-        close(sockfd);
+static int send_all(int fd, const void *buf, size_t size)
+{
+    const char *p = buf;
+    while (size) {
+        ssize_t sent = send(fd, p, size, MSG_NOSIGNAL);
+        if (sent < 0 && errno == EINTR) continue;
+        if (sent <= 0) return -1;
+        p += sent;
+        size -= sent;
     }
-
-    if (server_addr) freeaddrinfo(server_addr);
-
-    return EXIT_SUCCESS;
+    return 0;
 }
 
-void *http_post_thread(void) {
-    hal_jpegdata jpeg = {0};
-    jpeg.data = NULL;
-    jpeg.length = 0;
-    jpeg.jpegSize = 0;
-    sleep(3);
+/* Each candidate needs a new socket. A failed connect must never advance
+ * past the address list or send a partial JPEG to a different host. */
+static int open_server(const char *host)
+{
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM};
+    struct addrinfo *addresses;
+    if (getaddrinfo(host, "80", &hints, &addresses)) return -1;
+    int fd = -1;
+    struct timeval limit = {.tv_sec = 3};
+    for (struct addrinfo *r = addresses; r; r = r->ai_next) {
+        fd = socket(r->ai_family, r->ai_socktype, r->ai_protocol);
+        if (fd < 0) continue;
+        if (!setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit)) &&
+            !setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) &&
+            !connect(fd, r->ai_addr, r->ai_addrlen)) break;
+        close(fd);
+        fd = -1;
+    }
+    freeaddrinfo(addresses);
+    return fd;
+}
 
+int http_post_send(hal_jpegdata *jpeg)
+{
+    const char *host = app_config.http_post_host;
+    time_t timer = time(NULL);
+    struct tm tm;
+    char url[256], header[1024], auth[384] = "";
+    if (!jpeg || !jpeg->data || !jpeg->jpegSize || !localtime_r(&timer, &tm) ||
+        !strftime(url, sizeof(url), app_config.http_post_url, &tm) ||
+        url[0] != '/' || strpbrk(url, "\r\n ") || strpbrk(host, "\r\n ")) return EXIT_FAILURE;
+    if (*app_config.http_post_login && *app_config.http_post_password) {
+        char login[sizeof(app_config.http_post_login) + sizeof(app_config.http_post_password)];
+        char encoded[4 * ((sizeof(login) + 2) / 3) + 1];
+        int n = snprintf(login, sizeof(login), "%s:%s", app_config.http_post_login,
+                         app_config.http_post_password);
+        if (n < 0 || (size_t)n >= sizeof(login)) return EXIT_FAILURE;
+        base64_encode(encoded, login, n);
+        snprintf(auth, sizeof(auth), "Authorization: Basic %s\r\n", encoded);
+    }
+    int len = snprintf(header, sizeof(header),
+        "PUT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: Camera openipc.org\r\n"
+        "Connection: close\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n%s\r\n",
+        url, host, jpeg->jpegSize, auth);
+    if (len <= 0 || (size_t)len >= sizeof(header)) return EXIT_FAILURE;
+
+    int fd = open_server(host);
+    if (fd < 0) return EXIT_FAILURE;
+    int rc = EXIT_FAILURE;
+    if (!send_all(fd, header, len) && !send_all(fd, jpeg->data, jpeg->jpegSize)) {
+        char status[13] = {0};
+        unsigned code;
+        if (recv(fd, status, 12, MSG_WAITALL) == 12 &&
+            sscanf(status, "HTTP/%*u.%*u %u", &code) == 1 && code >= 200 && code < 300)
+            rc = EXIT_SUCCESS;
+    }
+    close(fd);
+    return rc;
+}
+
+static void *http_post_thread(void *arg)
+{
+    (void)arg;
+    struct timespec now;
+    time_t next = 0;
     while (keepRunning) {
-        static time_t last_time = 0;
-        time_t current_time = time(NULL);
-        if (current_time - last_time < app_config.http_post_interval) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec < next) {
             sleep(1);
             continue;
         }
-
+        next = now.tv_sec + app_config.http_post_interval;
+        hal_jpegdata jpeg = {0};
         if (jpeg_get(app_config.http_post_width, app_config.http_post_height,
-                app_config.http_post_qfactor, 3, &jpeg)) {
+                     app_config.http_post_qfactor, 0, &jpeg)) {
             HAL_WARNING("http_post", "Grabbing the JPEG image has failed!\n");
-            continue;
-        }
-        last_time = current_time;
-
-        if (http_post_send(&jpeg)) {
+        } else if (http_post_send(&jpeg)) {
             HAL_WARNING("http_post", "Sending the picture has failed!\n");
-            continue;
         }
-    }
-
-    if (jpeg.data) {
         free(jpeg.data);
-        jpeg.data = NULL;
     }
-
     return NULL;
 }
 
-void http_post_start() {
-    pthread_attr_t thread_attr;
-    pthread_attr_init(&thread_attr);
-    size_t stacksize;
-    pthread_attr_getstacksize(&thread_attr, &stacksize);
-    size_t new_stacksize = 16 * 1024;
-    if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
-        HAL_DANGER("http_post", "Can't set stack size %zu\n", new_stacksize);
-    if (pthread_create(
-            &httpPostPid, &thread_attr, (void *(*)(void *))http_post_thread, NULL))
+void http_post_start(void)
+{
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+#ifdef DIVINUS_HISI_V5
+    size_t stack = 512 * 1024;
+#else
+    size_t stack = 16 * 1024;
+#endif
+    if (pthread_attr_setstacksize(&attr, stack) ||
+        pthread_create(&httpPostPid, &attr, http_post_thread, NULL)) {
+        httpPostPid = 0;
         HAL_DANGER("http_post", "Starting the sender thread failed!\n");
-    if (pthread_attr_setstacksize(&thread_attr, stacksize))
-        HAL_DANGER("http_post", "Can't set stack size %zu\n", stacksize);
-    pthread_attr_destroy(&thread_attr);
+    }
+    pthread_attr_destroy(&attr);
 }
 
-void http_post_stop() {
-    pthread_join(httpPostPid, NULL);
+void http_post_stop(void)
+{
+    if (httpPostPid) pthread_join(httpPostPid, NULL);
+    httpPostPid = 0;
 }
