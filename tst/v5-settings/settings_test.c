@@ -96,5 +96,14 @@ int main(void)
     CHECK(!v5_settings_saved());
     CHECK(POST("action=apply&flip=true&bitrate=19000&gop=50&mirror=false") == V5_OK);
     CHECK(v5_settings_saved());
+    struct v5_field fields[] = {{"night_mode", "mode", NULL}};
+    bool save = false;
+    CHECK(v5_parse_form((char[]){"action=save&mode=auto"}, fields, 1, &save));
+    CHECK(save && !strcmp(fields[0].value, "auto"));
+    fixture("mp4:\n  mode: VBR\nnight_mode:\n  mode: day # keep\n" ISP);
+    char path[PATH_MAX + 8];
+    CHECK(v5_prepare_yaml(path, fields, 1));
+    CHECK(!rename(path, app_config_path));
+    verify("mp4:\n  mode: VBR\nnight_mode:\n  mode: auto # keep\n" ISP);
     CHECK_DONE();
 }
