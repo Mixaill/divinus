@@ -29,6 +29,14 @@ static time_t now(void)
     return t.tv_sec;
 }
 
+/* The sensor rate is fixed for the lifetime of the pipeline. Match the
+ * GOP and fragment duration to the actual input, including 25 Hz INIs. */
+static unsigned preview_fps(void)
+{
+    unsigned fps = v5_sensor_fps();
+    return fps < HLS_MAX_FPS ? fps : HLS_MAX_FPS;
+}
+
 static int set_output(bool m, bool f)
 {
     ot_vpss_chn_attr ch = {
@@ -37,7 +45,7 @@ static int set_output(bool m, bool f)
         .pixel_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE,
-        .frame_rate = {v5_sensor_fps(), HLS_FPS}
+        .frame_rate = {v5_sensor_fps(), preview_fps()}
     };
     return ss_mpi_vpss_set_chn_attr(0, 2, &ch);
 }
@@ -60,20 +68,21 @@ int v5_hls_orientation(bool m, bool f)
 
 static int start(void)
 {
+    unsigned fps = preview_fps();
     ot_venc_chn_attr attr = {
         .venc_attr = { .type = OT_PT_H264, .max_pic_width = HLS_WIDTH,
             .max_pic_height = HLS_HEIGHT, .buf_size = HLS_WIDTH * HLS_HEIGHT,
 #ifdef DIVINUS_WEBRTC
-            .profile = 0, /* WebRTC constrained baseline, no B frames */
+            .profile = 0, /* WebRTC Baseline, no B frames */
 #else
             .profile = 1,
 #endif
             .h264_attr.frame_buf_ratio = 100,
             .pic_width = HLS_WIDTH, .pic_height = HLS_HEIGHT, .is_by_frame = TD_TRUE },
         .rc_attr = { .rc_mode = OT_VENC_RC_MODE_H264_VBR,
-            .h264_vbr = { .gop = HLS_FPS, .stats_time = 2,
-                .src_frame_rate = HLS_FPS, .dst_frame_rate = HLS_FPS,
-                .max_bit_rate = 1500 } },
+            .h264_vbr = { .gop = fps, .stats_time = 2,
+                .src_frame_rate = fps, .dst_frame_rate = fps,
+                .max_bit_rate = HLS_KBPS } },
         .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
     };
     CALL(set_output(mirror, flip));
@@ -130,7 +139,7 @@ struct mux {
     unsigned since_idr;
 #endif
     struct BitBuf data;
-    struct SampleInfo samples[HLS_FPS];
+    struct SampleInfo samples[HLS_MAX_FPS];
 };
 
 /* A VENC pack can contain several NALs. Store one length-prefixed sample
@@ -170,7 +179,7 @@ static int publish(struct mux *m)
     /* Each published GOP is one second. A new VENC session must not reset
      * decode time while media sequence numbers continue increasing. */
     uint64_t ticks = (uint64_t)sequence * 90000;
-    if (write_moof(&pos, &fragment, sequence + 1, 0, ticks, 90000 / HLS_FPS,
+    if (write_moof(&pos, &fragment, sequence + 1, 0, ticks, 90000 / preview_fps(),
                    m->samples, m->frames, NULL, 0) ||
         put_u32_be(&fragment, bytes + 8) || put_str4(&fragment, "mdat") ||
         put(&fragment, m->data.buf, bytes)) {
@@ -245,7 +254,7 @@ static int read_frame(struct mux *m)
     if (idr) {
         m->since_idr = 0;
         m->need_idr = false;
-    } else if (m->since_idr < HLS_FPS) ++m->since_idr;
+    } else if (m->since_idr < preview_fps()) ++m->since_idr;
     if (m->rtc_only) {
         m->data.offset = 0;
         return 0;
@@ -256,9 +265,9 @@ static int read_frame(struct mux *m)
         return 0;
     }
     m->samples[m->frames++] = (struct SampleInfo){
-        .size = m->data.offset - start, .duration = 90000 / HLS_FPS, .flags = idr ? 0 : 65536
+        .size = m->data.offset - start, .duration = 90000 / preview_fps(), .flags = idr ? 0 : 65536
     };
-    return m->frames == HLS_FPS ? publish(m) : 0;
+    return m->frames == preview_fps() ? publish(m) : 0;
 }
 
 /* Keep one hardware AVC channel. WebRTC consumes individual pictures, and
@@ -298,7 +307,7 @@ void *v5_hls_run(void *arg)
             }
             /* Coalesce PLI bursts. A fresh encoder already starts with an IDR. */
             if (webrtc_needs_idr()) mux.need_idr = true;
-            if (join_hls || (mux.need_idr && mux.rtc_only && mux.since_idr >= 3)) {
+            if (join_hls || (mux.need_idr && mux.rtc_only && mux.since_idr >= preview_fps() / 5)) {
                 if (ss_mpi_venc_request_idr(1, TD_TRUE))
                     HAL_WARNING("hls", "Cannot refresh preview, waiting for next IDR\n");
                 mux.need_idr = false;

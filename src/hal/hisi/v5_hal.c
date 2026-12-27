@@ -224,7 +224,7 @@ static int system_init(void)
     }
     if (app_config.web_port) {
         unsigned i = pools.max_pool_cnt++;
-        pools.common_pool[i].blk_size = HLS_WIDTH * HLS_HEIGHT * 3 / 2;
+        pools.common_pool[i].blk_size = HLS_WIDTH * ((HLS_HEIGHT + 15) & ~15U) * 3 / 2;
         pools.common_pool[i].blk_cnt = 4;
     }
     ot_vi_vpss_mode mode = { .mode = {OT_VI_ONLINE_VPSS_ONLINE} };

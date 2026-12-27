@@ -84,7 +84,9 @@ int webrtc_offer(const char *address, char token[WEBRTC_TOKEN], char sdp[WEBRTC_
         .portRangeBegin = 53000, .portRangeEnd = 53003, .mtu = 1200 };
     rtcTrackInit track = { .direction = RTC_DIRECTION_SENDONLY, .codec = RTC_CODEC_H264,
         .payloadType = VIDEO_PT, .ssrc = random.ssrc, .mid = "0", .name = "divinus",
-        .msid = "live", .trackId = "video" };
+        .msid = "live", .trackId = "video",
+        /* Baseline level 4.1, with FU-A for large AVC slices. */
+        .profile = "profile-level-id=420029;packetization-mode=1;level-asymmetry-allowed=1" };
     rtcPacketizerInit packetizer = { .ssrc = track.ssrc, .cname = track.name,
         .payloadType = VIDEO_PT, .clockRate = 90000, .sequenceNumber = random.sequence,
         .timestamp = v.base, .maxFragmentSize = 1100, .nalSeparator = RTC_NAL_SEPARATOR_LENGTH };
