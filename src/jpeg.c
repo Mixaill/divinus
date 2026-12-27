@@ -118,6 +118,10 @@ active:
 
 int jpeg_get(short width, short height, char quality, char grayscale,
     hal_jpegdata *jpeg) {
+#ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5)
+        return v5_video_snapshot_grab(width, height, quality, grayscale, jpeg);
+#endif
     struct timespec lock_deadline;
     clock_gettime(CLOCK_REALTIME, &lock_deadline);
     lock_deadline.tv_sec += 2;

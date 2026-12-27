@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include "v5_raw.h"
 #include "v5_settings.h"
+#include "v5_snapshot.h"
 #include "ot_mipi_rx.h"
 #include "ot_sns_ctrl.h"
 #include "ss_mpi_ae.h"
@@ -117,7 +118,8 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
-        cfg->audio_enable || cfg->mjpeg_enable || cfg->jpeg_enable ||
+        cfg->audio_enable || cfg->mjpeg_enable ||
+        (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
         cfg->osd_enable || cfg->night_mode_enable || cfg->http_post_enable ||
         cfg->record_enable || cfg->stream_enable || !cfg->rtsp_enable ||
         cfg->antiflicker || cfg->onvif_enable)
@@ -409,6 +411,22 @@ undo_video:
 done:
     pthread_mutex_unlock(&encoder_lock);
     return result;
+}
+
+int v5_video_snapshot_grab(unsigned width, unsigned height, unsigned quality,
+                           int gray, hal_jpegdata *jpeg)
+{
+    if (!width || !height || width > WIDTH || height > HEIGHT || !quality || quality > 99)
+        return -1;
+    unsigned char *nv21 = malloc(WIDTH * HEIGHT * 3 / 2);
+    if (!nv21) return -1;
+    pthread_mutex_lock(&encoder_lock);
+    int rc = !state.ready || !keepRunning || v5_snapshot_copy(nv21, WIDTH, HEIGHT);
+    pthread_mutex_unlock(&encoder_lock);
+    if (!rc) rc = v5_snapshot_encode(nv21, WIDTH, HEIGHT, width, height, quality, gray, jpeg);
+    free(nv21);
+    if (rc) HAL_DANGER("v5", "JPEG snapshot failed\n");
+    return rc;
 }
 
 void v5_video_request_idr(void)

@@ -325,7 +325,9 @@ Manages video recording operations.
 
 ### `/image.jpg`
 
-Captures an instant JPEG image.
+With JPEG enabled, each GET captures a fresh image. Omitted parameters
+use the configured dimensions and quality. The response includes
+`Cache-Control: no-store`.
 
 | Method | Parameters    | Description          |
 |--------|---------------|----------------------|
@@ -333,6 +335,12 @@ Captures an instant JPEG image.
 | GET    | `height`      | Snapshot height (px) |
 | GET    | `qfactor`     | Quality factor       |
 | GET    | `color2gray`  | Convert to grayscale |
+
+On [Hi3519DV500](hi3519dv500.md#jpeg-snapshots), width and height must be
+positive and fit within the 3840 × 2160 source. Quality ranges from 1 to 99.
+`gray=1` is an alias for `color2gray=1`. The server returns 400 for dimensions
+or quality outside those limits, 401 for a missing login when authentication
+is enabled, and 503 if capture or encoding fails.
 
 **Response**: JPEG file
 

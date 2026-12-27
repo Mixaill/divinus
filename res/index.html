@@ -485,7 +485,15 @@
 			window.onhashchange = updateMenu;
 			updateMenu();
 			apiRead('audio');
-			apiRead('jpeg');
+			apiRead('jpeg', function(jpeg) {
+				if (jpeg.enable === false) {
+					var snapshot = document.getElementById('snapshot');
+					snapshot.removeAttribute('href');
+					snapshot.setAttribute('aria-disabled', 'true');
+					snapshot.title = 'JPEG snapshots are disabled in the camera configuration.';
+					snapshot.className = 'gray';
+				}
+			});
 			apiRead('mjpeg');
 			every5Sec();
 			apiRead('night');
@@ -535,7 +543,7 @@
 			<a href="#network" class="white">Network</a>
 			<a href="#osd" class="white">OSD</a>
 			<a href="#system" class="white">System</a>
-			<a href="image.jpg" class="white" target="_blank">Snapshot</a>
+			<a id="snapshot" href="image.jpg" class="white" target="_blank" rel="noopener">Snapshot</a>
 		</div>
 	</nav>
 	<section class="panel" id="live">

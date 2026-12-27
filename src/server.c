@@ -54,7 +54,8 @@ const http_error_t http_errors[] = {
     {404, "Not Found", "The requested resource was not found."},
     {405, "Method Not Allowed", "This method is not handled on this endpoint."},
     {500, "Internal Server Error", "An invalid operation was caught on this request."},
-    {501, "Not Implemented", "The server does not support the functionality."}
+    {501, "Not Implemented", "The server does not support the functionality."},
+    {503, "Service Unavailable", "Snapshot is temporarily unavailable."}
 };
 http_header_t http_headers[HTTP_MAX_HEADERS + 1] = {{"\0", "\0"}};
 
@@ -462,14 +463,6 @@ void send_jpeg_to_client(char index, char *buf, ssize_t size) {
     }
     pthread_mutex_unlock(&client_fds_mutex);
 }
-
-struct jpegtask {
-    int client_fd;
-    uint16_t width;
-    uint16_t height;
-    uint8_t qfactor;
-    uint8_t color2Gray;
-};
 
 int send_file(const int client_fd, const char *path) {
     if (!access(path, F_OK)) {
@@ -944,68 +937,49 @@ void respond_request(http_request_t *req) {
     }
 
     if (app_config.jpeg_enable && STARTS_WITH(req->uri, "/image.jpg")) {
-        {
-            struct jpegtask *task = malloc(sizeof(struct jpegtask));
-            task->client_fd = req->clntFd;
-            task->width = app_config.jpeg_width;
-            task->height = app_config.jpeg_height;
-            task->qfactor = app_config.jpeg_qfactor;
-            task->color2Gray = 0;
-
-            if (req->query) {
-                char *remain;
-                while (req->query) {
-                    char *value = split(&req->query, "&");
-                    if (!value || !*value) continue;
-                    char *key = split(&value, "=");
-                    if (!key || !*key || !value || !*value) continue;
-                    if (EQUALS(key, "width")) {
-                        short result = strtol(value, &remain, 10);
-                        if (remain != value)
-                            task->width = result;
-                    }
-                    else if (EQUALS(key, "height")) {
-                        short result = strtol(value, &remain, 10);
-                        if (remain != value)
-                            task->height = result;
-                    }
-                    else if (EQUALS(key, "qfactor")) {
-                        short result = strtol(value, &remain, 10);
-                        if (remain != value && result >= 1 && result <= 99)
-                            task->qfactor = result;
-                    }
-                    else if (EQUALS(key, "color2gray") || EQUALS(key, "gray")) {
-                        if (EQUALS_CASE(value, "true") || EQUALS(value, "1"))
-                            task->color2Gray = 1;
-                        else if (EQUALS_CASE(value, "false") || EQUALS(value, "0"))
-                            task->color2Gray = 0;
-                    }
+        int width = app_config.jpeg_width, height = app_config.jpeg_height;
+        int quality = app_config.jpeg_qfactor, gray = 0;
+        while (req->query) {
+            char *value = split(&req->query, "&");
+            if (!value || !*value) continue;
+            char *key = split(&value, "=");
+            if (!key || !*key || !value || !*value) continue;
+            if (EQUALS(key, "color2gray") || EQUALS(key, "gray")) {
+                gray = EQUALS_CASE(value, "true") || EQUALS(value, "1");
+            } else if (EQUALS(key, "width") || EQUALS(key, "height") || EQUALS(key, "qfactor")) {
+                char *end;
+                long n = strtol(value, &end, 10);
+                long limit = EQUALS(key, "qfactor") ? 99 : SHRT_MAX;
+#ifdef DIVINUS_HISI_V5
+                if (EQUALS(key, "width")) limit = app_config.mp4_width;
+                if (EQUALS(key, "height")) limit = app_config.mp4_height;
+#endif
+                if (*end || n < 1 || n > limit) {
+                    send_http_error(req->clntFd, 400);
+                    return;
                 }
+                if (EQUALS(key, "width")) width = n;
+                else if (EQUALS(key, "height")) height = n;
+                else quality = n;
             }
+        }
 
-            hal_jpegdata jpeg = {0};
-            if (jpeg_get(task->width, task->height, task->qfactor,
-                    task->color2Gray, &jpeg)) {
-                send_http_error(req->clntFd, 503);
-                free(task);
-                return;
-            }
-
-            char header[256];
-            int header_len = sprintf(header,
-                "HTTP/1.1 200 OK\r\n"
-                "Content-Type: image/jpeg\r\n"
-                "Content-Length: %u\r\n"
-                "Connection: close\r\n\r\n",
-                (unsigned)jpeg.jpegSize);
-            send_to_fd(req->clntFd, header, header_len);
-            send_to_fd(req->clntFd, jpeg.data, jpeg.jpegSize);
-            free(jpeg.data);
-            free(task);
-            close_socket_fd(req->clntFd);
-            req->clntFd = -1;
+        hal_jpegdata jpeg = {0};
+        if (jpeg_get(width, height, quality, gray, &jpeg)) {
+            send_http_error(req->clntFd, 503);
             return;
         }
+        respLen = sprintf(response,
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: image/jpeg\r\n"
+            "Cache-Control: no-store\r\n"
+            "Content-Length: %u\r\n"
+            "Connection: close\r\n\r\n", jpeg.jpegSize);
+        if (!send_to_fd(req->clntFd, response, respLen))
+            send_to_fd(req->clntFd, (char *)jpeg.data, jpeg.jpegSize);
+        free(jpeg.data);
+        close_socket_fd(req->clntFd);
+        req->clntFd = -1;
         return;
     }
 

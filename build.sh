@@ -40,7 +40,7 @@ if [ "$1" = "hisi-v5" ]; then
     inc=$(realpath -e "$HISI_V5_INCLUDE") || exit 1
     lib=$(realpath -e "$HISI_V5_LIB") || exit 1
     exec make -B -j "${JOBS:-$(nproc)}" -C src CC="$CC" \
-        OPT="-DDIVINUS_HISI_V5 -I$inc $OPT -Werror=implicit-function-declaration -Wl,--no-as-needed -L$lib $libs -lm -ldl -pthread"
+        OPT="-DDIVINUS_HISI_V5 -I$inc $OPT -Werror=implicit-function-declaration -Wl,--no-as-needed -L$lib $libs -ljpeg -lm -ldl -pthread"
 elif [ "$1" = "arm-glibc" ] || [ "$1" = "hisi-v4a" ]; then
 	toolchain toolchain.hisilicon-hi3516cv500 arm -lm
 elif [ "$1" = "arm-musl3" ] || [ "$1" = "hisi-v2a" ] || [ "$1" = "hisi-v3a" ]; then
