@@ -69,7 +69,7 @@ int v5_region_set(unsigned id, hal_rect rect, unsigned opacity, const hal_bitmap
     ot_rgn_chn_attr display = {
         .is_show = TD_TRUE, .type = OT_RGN_OVERLAY,
         .attr.overlay_chn = {.point = {rect.x & ~1, rect.y & ~1}, .layer = id,
-                             .fg_alpha = (opacity + 1) / 2, .dst = OT_RGN_ATTACH_JPEG_MAIN}
+                             .fg_alpha = opacity, .dst = OT_RGN_ATTACH_JPEG_MAIN}
     };
     ot_bmp bmp = {OT_PIXEL_FORMAT_ARGB_1555, w, h, bitmap->data};
     uint16_t *padded = NULL;
