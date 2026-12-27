@@ -38,7 +38,7 @@ struct {
     int sockFd;
     enum StreamType type;
     struct Mp4State mp4;
-    unsigned int nalCnt;
+    bool started;
 } client_fds[HTTP_MAX_CLIENTS];
 
 typedef struct {
@@ -203,48 +203,44 @@ static bool start_stream(int fd, enum StreamType type, char *response, size_t le
     client_fds[slot].type = type;
     client_fds[slot].sockFd = fd;
     client_fds[slot].mp4.header_sent = false;
-    client_fds[slot].nalCnt = 0;
+    client_fds[slot].started = false;
     pthread_mutex_unlock(&client_fds_mutex);
     return true;
 }
 
 void send_h26x_to_client(char index, hal_vidstream *stream) {
+    int first = chnState[(unsigned char)index].payload == HAL_VIDCODEC_H265
+        ? NalUnitType_VPS_HEVC : NalUnitType_SPS;
     for (unsigned int i = 0; i < stream->count; ++i) {
-        hal_vidpack *pack = &stream->pack[i];
+        const hal_vidpack *pack = &stream->pack[i];
+        if (!pack->data || pack->offset >= pack->length || pack->naluCnt < 1 ||
+            (unsigned)pack->naluCnt > sizeof(pack->nalu) / sizeof(pack->nalu[0])) continue;
         unsigned char *pack_data = pack->data + pack->offset;
+        unsigned len = pack->length - pack->offset;
 
         pthread_mutex_lock(&client_fds_mutex);
         for (unsigned int c = 0; c < HTTP_MAX_CLIENTS; ++c) {
-            if (client_fds[c].sockFd < 0) continue;
-            if (client_fds[c].type != STREAM_H26X) continue;
-
-            for (char j = 0; j < pack->naluCnt; j++) {
-                if (client_fds[c].nalCnt == 0 &&
-                    pack->nalu[j].type != NalUnitType_SPS &&
-                    pack->nalu[j].type != NalUnitType_SPS_HEVC)
-                    continue;
+            if (client_fds[c].sockFd < 0 || client_fds[c].type != STREAM_H26X) continue;
+            for (int j = 0; j < pack->naluCnt; ++j) {
+                const hal_vidnalu *n = &pack->nalu[j];
+                if (!n->length || n->offset >= len || n->length > len - n->offset) continue;
+                if (!client_fds[c].started && n->type != first) continue;
 
                 char len_buf[16];
-                int len_size = sprintf(len_buf, "%zX\r\n", pack->nalu[j].length);
+                int len_size = sprintf(len_buf, "%X\r\n", n->length);
 
                 struct iovec iov[3];
                 iov[0].iov_base = len_buf;
                 iov[0].iov_len = len_size;
-                iov[1].iov_base = pack_data + pack->nalu[j].offset;
-                iov[1].iov_len = pack->nalu[j].length;
+                iov[1].iov_base = pack_data + n->offset;
+                iov[1].iov_len = n->length;
                 iov[2].iov_base = (void*)"\r\n";
                 iov[2].iov_len = 2;
 
                 if (sendv_to_client(c, iov, 3) < 0)
                     break;
 
-                client_fds[c].nalCnt++;
-                if (client_fds[c].nalCnt == 300) {
-                    char end[] = "0\r\n\r\n";
-                    send_to_client(c, end, sizeof(end) - 1);
-                    free_client(c);
-                    break;
-                }
+                client_fds[c].started = true;
             }
         }
         pthread_mutex_unlock(&client_fds_mutex);
