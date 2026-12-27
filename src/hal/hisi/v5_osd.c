@@ -48,29 +48,10 @@ int v5_osd_status(unsigned id, char *out, size_t size)
         rgb(o.color), rgb(o.outl), o.thick, !have_saved[id] || equal(&o, &saved[id]) ? "true" : "false");
 }
 
-static bool decode(const char *src, char *out, size_t size)
-{
-    while (*src) {
-        unsigned char c = *src++;
-        if (c == '+') c = ' ';
-        else if (c == '%') {
-            if (!isxdigit((unsigned char)src[0]) || !isxdigit((unsigned char)src[1])) return false;
-            char byte[3] = {src[0], src[1], 0};
-            c = strtoul(byte, NULL, 16);
-            src += 2;
-        }
-        if (c < 32 || c == 127 || size <= 1) return false;
-        --size;
-        *out++ = c;
-    }
-    *out = 0;
-    return true;
-}
-
 static bool parse_color(const char *str, int *out)
 {
     char color[8];
-    if (!decode(str, color, sizeof(color)) || color[0] != '#' ||
+    if (!v5_decode(str, color, sizeof(color)) || color[0] != '#' ||
         strspn(color + 1, "0123456789abcdefABCDEF") != 6) return false;
     *out = color_parse(color);
     return true;
@@ -148,9 +129,9 @@ enum v5_result v5_osd_write(unsigned id, char *form, const char *image, size_t l
     if (keep) form += 11;
     unsigned x, y, opacity;
     if (!v5_parse_form(form, fields, COUNT - 1, &save) ||
-        !decode(fields[0].value, next.text, sizeof(next.text)) ||
+        !v5_decode(fields[0].value, next.text, sizeof(next.text)) ||
         strpbrk(next.text, "\"#;") || (*next.text && next.text[strlen(next.text)-1] == ' ') ||
-        !decode(fields[1].value, next.font, sizeof(next.font)) || !*next.font ||
+        !v5_decode(fields[1].value, next.font, sizeof(next.font)) || !*next.font ||
         next.font[strspn(next.font, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")] ||
         !v5_number(fields[2].value, 0, app_config.mp4_width - 2, &x) ||
         !v5_number(fields[3].value, 0, app_config.mp4_height - 2, &y) ||

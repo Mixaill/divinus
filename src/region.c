@@ -573,6 +573,13 @@ found_font:;
 static pthread_mutex_t overlay_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool overlay_ready;
 
+void region_set_time_format(const char *fmt)
+{
+    pthread_mutex_lock(&overlay_lock);
+    snprintf(timefmt, sizeof(timefmt), "%s", fmt);
+    pthread_mutex_unlock(&overlay_lock);
+}
+
 osd region_current(char id)
 {
     pthread_mutex_lock(&overlay_lock);

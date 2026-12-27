@@ -1,4 +1,5 @@
 #include "server.h"
+#include <limits.h>
 #include <math.h>
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_settings.h"
@@ -721,6 +722,38 @@ static enum v5_result recording_command(char *form)
     return V5_OK;
 }
 
+static int clock_status(char *out, size_t size)
+{
+    char fmt[6 * sizeof(timefmt) + 1];
+    escape_json(fmt, timefmt, sizeof(fmt));
+    return snprintf(out, size, "\"ts\":%lld,\"fmt\":\"%s\",\"saved\":true",
+                    (long long)time(NULL), fmt);
+}
+
+static enum v5_result clock_command(char *form)
+{
+    bool save = false;
+    struct v5_field field = { "system", strstr(form, "fmt=") ? "fmt" : "ts", NULL };
+    if (!v5_parse_form(form, &field, 1, &save)) return V5_INVALID;
+    if (!strcmp(field.key, "ts")) {
+        unsigned ts;
+        if (save || !v5_number(field.value, 1, UINT_MAX, &ts)) return V5_INVALID;
+        struct timespec when = {.tv_sec = ts};
+        return clock_settime(CLOCK_REALTIME, &when) ? V5_DRIVER_ERROR : V5_OK;
+    }
+    char fmt[sizeof(timefmt) - 2], value[sizeof(timefmt)];
+    if (!save || !v5_decode(field.value, fmt, sizeof(fmt)) || !*fmt ||
+        strpbrk(fmt, "\"\\#;") || fmt[0] == ' ' || fmt[strlen(fmt) - 1] == ' ') return V5_INVALID;
+    for (const char *p = fmt; *p; ++p)
+        if (*p == '%' && (!*++p || !strchr("aAbBcCdDeFgGhHIjmMpPrRStTuUVwWxXyYzZ%", *p)))
+            return V5_INVALID;
+    snprintf(value, sizeof(value), "\"%s\"", fmt);
+    field = (struct v5_field){"system", "time_format", value};
+    enum v5_result rc = v5_save_options(&field, 1);
+    if (rc == V5_OK) region_set_time_format(fmt);
+    return rc;
+}
+
 static int restart_status(char *out, size_t size)
 {
     return snprintf(out, size, "\"restarting\":%s", graceful ? "true" : "false");
@@ -752,7 +785,9 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
         else if (layout)
             rc = strlen(layout) > 512 || req->paysize > 1024 * 1024 ? V5_INVALID :
                 v5_osd_write(overlay, layout, req->payload, req->paysize);
-        else if (req->paysize > (overlay >= 0 || write_form == v5_profile_write || write_form == v5_services_write ? 512 : 160) || memchr(req->payload, 0, req->paysize))
+        else if (req->paysize > (overlay >= 0 || write_form == v5_profile_write ||
+                 write_form == v5_services_write || write_form == clock_command ? 512 : 160) ||
+                 memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
             rc = overlay >= 0 ? v5_osd_write(overlay, req->payload, NULL, 0) : write_form(req->payload);
@@ -910,6 +945,10 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/time") && !req->query) {
+        camera_settings(req, clock_status, clock_command, -1);
+        return;
+    }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/services") && !req->query) {
         camera_settings(req, v5_services_status, v5_services_write, -1);
         return;

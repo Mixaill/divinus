@@ -365,7 +365,7 @@ enum ConfigError app_config_parse(void) {
         &app_config.web_server_thread_stack_size);
     if (err != CONFIG_OK)
         goto RET_ERR;
-    parse_param_value(&ini, "system", "time_format", timefmt);
+    parse_param_value_n(&ini, "system", "time_format", timefmt, sizeof(timefmt));
     if (EMPTY(timefmt))
         strncpy(timefmt, DEF_TIMEFMT, sizeof(timefmt) - 1);
     parse_int(&ini, "system", "watchdog", 0, INT_MAX, &app_config.watchdog);

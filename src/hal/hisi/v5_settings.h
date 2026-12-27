@@ -24,6 +24,7 @@ struct v5_field {
 };
 
 bool v5_parse_form(char *form, struct v5_field *fields, unsigned count, bool *save);
+bool v5_decode(const char *src, char *out, size_t size);
 bool v5_number(const char *text, unsigned min, unsigned max, unsigned *out);
 bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count);
 

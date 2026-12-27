@@ -2,6 +2,7 @@
 #include "../../app_config.h"
 #include "v5_settings.h"
 #include <sys/vfs.h>
+#include <ctype.h>
 
 /* All requests run on the single HTTP thread. Keep the saved snapshot
  * independent of temporary Apply operations, including across page reloads. */
@@ -26,6 +27,25 @@ bool v5_settings_volatile(void)
     struct statfs fs;
     return !statfs(app_config_path, &fs) &&
            (fs.f_type == 0x01021994 /* tmpfs */ || fs.f_type == 0x858458f6 /* ramfs */);
+}
+
+bool v5_decode(const char *src, char *out, size_t size)
+{
+    while (*src) {
+        unsigned char c = *src++;
+        if (c == '+') c = ' ';
+        else if (c == '%') {
+            if (!isxdigit((unsigned char)src[0]) || !isxdigit((unsigned char)src[1])) return false;
+            char byte[3] = {src[0], src[1], 0};
+            c = strtoul(byte, NULL, 16);
+            src += 2;
+        }
+        if (c < 32 || c == 127 || size <= 1) return false;
+        --size;
+        *out++ = c;
+    }
+    *out = 0;
+    return true;
 }
 
 bool v5_number(const char *text, unsigned min, unsigned max, unsigned *out)
