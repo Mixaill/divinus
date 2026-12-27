@@ -10,7 +10,7 @@ static bool have_saved[V5_OSD_COUNT];
 
 static bool equal(const osd *a, const osd *b)
 {
-    return !strcmp(a->text, b->text) && !strcmp(a->font, b->font) &&
+    return !strcmp(a->img, b->img) && !strcmp(a->text, b->text) && !strcmp(a->font, b->font) &&
         a->posx == b->posx && a->posy == b->posy && a->size == b->size &&
         a->color == b->color && a->outl == b->outl && a->opal == b->opal &&
         a->thick == b->thick;
@@ -86,18 +86,68 @@ static bool decimal(const char *str, double min, double max, double *out)
     return true;
 }
 
-enum v5_result v5_osd_write(unsigned id, char *form)
+/* Keep uploads beside the configuration. The client never supplies a path.
+ * Until a successful Save, the previous file is still required on restart. */
+static int prefix(unsigned id, char *path, size_t size)
+{
+    const char *dir = strrchr(app_config_path, '/');
+    if (!dir || strcspn(app_config_path, " \t\r\n#;\"") < (size_t)(dir - app_config_path))
+        return -1;
+    return snprintf(path, size, "%.*s/.osd%u-", (int)(dir - app_config_path), app_config_path, id);
+}
+
+static void discard(unsigned id, const char *path)
+{
+    if (!*path) return;
+    char base[sizeof(saved[0].img)];
+    int len = prefix(id, base, sizeof(base));
+    if (len < 0 || (size_t)len + 10 != strlen(path) || strncmp(path, base, len)) return;
+    for (int i = 0; i < 6; i++)
+        if (!isalnum((unsigned char)path[len + i])) return;
+    if (strcmp(path + len + 6, ".png") && strcmp(path + len + 6, ".bmp")) return;
+    unlink(path);
+}
+
+void v5_osd_cleanup(void)
+{
+    for (unsigned i = 0; i < V5_OSD_COUNT; ++i) {
+        if (!have_saved[i]) continue;
+        osd current = region_current(i);
+        if (strcmp(current.img, saved[i].img)) discard(i, current.img);
+    }
+}
+
+static enum v5_result upload(unsigned id, osd *next, const char *image, size_t length)
+{
+    bool png = length >= 8 && !memcmp(image, "\211PNG\r\n\032\n", 8);
+    if (!png && (length < 2 || memcmp(image, "BM", 2))) return V5_INVALID;
+    int len = prefix(id, next->img, sizeof(next->img));
+    if (len < 0 || (size_t)len + 10 >= sizeof(next->img)) return V5_IO_ERROR;
+    strcpy(next->img + len, png ? "XXXXXX.png" : "XXXXXX.bmp");
+    int fd = mkstemps(next->img, 4);
+    if (fd < 0) return V5_IO_ERROR;
+    bool ok = write(fd, image, length) == (ssize_t)length && !fsync(fd);
+    if (close(fd) || !ok) {
+        unlink(next->img);
+        return V5_IO_ERROR;
+    }
+    return V5_OK;
+}
+
+enum v5_result v5_osd_write(unsigned id, char *form, const char *image, size_t length)
 {
     if (id >= V5_OSD_COUNT) return V5_INVALID;
     osd prev = region_current(id), next = prev;
     struct v5_field fields[] = {
         {"osd","text"}, {"osd","font"}, {"osd","posx"}, {"osd","posy"},
-        {"osd","size"}, {"osd","opal"}, {"osd","color"}, {"osd","outl"}, {"osd","thick"}
+        {"osd","size"}, {"osd","opal"}, {"osd","color"}, {"osd","outl"}, {"osd","thick"},
+        {"osd","img"}
     };
     enum { COUNT = sizeof(fields) / sizeof(fields[0]) };
-    bool save = false;
+    bool save = false, keep = !strncmp(form, "image=keep&", 11);
+    if (keep) form += 11;
     unsigned x, y, opacity;
-    if (!v5_parse_form(form, fields, COUNT, &save) ||
+    if (!v5_parse_form(form, fields, COUNT - 1, &save) ||
         !decode(fields[0].value, next.text, sizeof(next.text)) ||
         strpbrk(next.text, "\"#;") || (*next.text && next.text[strlen(next.text)-1] == ' ') ||
         !decode(fields[1].value, next.font, sizeof(next.font)) || !*next.font ||
@@ -111,6 +161,12 @@ enum v5_result v5_osd_write(unsigned id, char *form)
     next.posx = x & ~1u;
     next.posy = y & ~1u;
     next.opal = opacity;
+    if ((keep && (image || !*prev.img)) || ((keep || image) && *next.text)) return V5_INVALID;
+    if (!keep) next.img[0] = 0;
+    if (image) {
+        enum v5_result rc = upload(id, &next, image, length);
+        if (rc != V5_OK) return rc;
+    }
 
     char tmp[PATH_MAX + 8];
     if (save) {
@@ -128,18 +184,30 @@ enum v5_result v5_osd_write(unsigned id, char *form)
             fields[i].key = keys[i];
             fields[i].value = i == 0 ? text : i == 1 ? next.font : values[i];
         }
-        if (!v5_prepare_yaml(tmp, fields, COUNT)) return V5_IO_ERROR;
+        fields[COUNT - 1].value = *next.img ? next.img : "\"\"";
+        if (!v5_prepare_yaml(tmp, fields, COUNT)) {
+            if (image) unlink(next.img);
+            return V5_IO_ERROR;
+        }
     }
     int rc = region_replace(id, &next);
     if (rc) {
         if (save) unlink(tmp);
+        if (image) unlink(next.img);
         return rc == -2 ? V5_ROLLBACK_ERROR : V5_DRIVER_ERROR;
     }
     if (save && rename(tmp, app_config_path)) {
         unlink(tmp);
-        return region_replace(id, &prev) ? V5_ROLLBACK_ERROR : V5_IO_ERROR;
+        rc = region_replace(id, &prev);
+        if (image && !rc) unlink(next.img);
+        return rc ? V5_ROLLBACK_ERROR : V5_IO_ERROR;
     }
-    if (save || !have_saved[id]) saved[id] = save ? next : prev;
+    if (!have_saved[id]) saved[id] = prev;
+    if (strcmp(prev.img, next.img) && strcmp(prev.img, saved[id].img)) discard(id, prev.img);
+    if (save) {
+        if (strcmp(saved[id].img, next.img)) discard(id, saved[id].img);
+        saved[id] = next;
+    }
     have_saved[id] = true;
     return V5_OK;
 }

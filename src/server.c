@@ -732,12 +732,16 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
             send_http_error(req->clntFd, 403);
             return;
         }
-        if (req->paysize <= 0 || req->paysize > (overlay >= 0 ? 512 : 160) ||
-            req->total - req->header_len != req->paysize ||
-            memchr(req->payload, 0, req->paysize))
+        char *layout = overlay >= 0 ? request_header("X-Divinus-Overlay") : NULL;
+        if (req->paysize <= 0 || req->total - req->header_len != req->paysize)
+            rc = V5_INVALID;
+        else if (layout)
+            rc = strlen(layout) > 512 || req->paysize > 1024 * 1024 ? V5_INVALID :
+                v5_osd_write(overlay, layout, req->payload, req->paysize);
+        else if (req->paysize > (overlay >= 0 ? 512 : 160) || memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
-            rc = overlay >= 0 ? v5_osd_write(overlay, req->payload) : write_form(req->payload);
+            rc = overlay >= 0 ? v5_osd_write(overlay, req->payload, NULL, 0) : write_form(req->payload);
     }
 
     const char *status = rc == V5_OK ? "200 OK" :
@@ -2000,6 +2004,9 @@ int server_stop() {
 
     close_socket_fd(server_fd);
     pthread_join(server_thread_id, NULL);
+#ifdef DIVINUS_HISI_V5
+    v5_osd_cleanup();
+#endif
 
     pthread_mutex_destroy(&client_fds_mutex);
     HAL_INFO("server", "Shutting down server...\n");

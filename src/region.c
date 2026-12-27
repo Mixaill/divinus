@@ -448,6 +448,9 @@ found_font:;
     else if (EMPTY(osds[id].text) && osds[id].updt)
     {
         char img[64] = {0};
+#ifdef DIVINUS_HISI_V5
+        if (EMPTY(osds[id].img)) return v5_region_remove(id);
+#endif
         if (EMPTY(osds[id].img))
             sprintf(img, "/tmp/osd%d.bmp", id);
         else strncpy(img, osds[id].img, sizeof(osds[id].img) - 1);
