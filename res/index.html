@@ -451,7 +451,7 @@
 			player.onerror = function() {
 				if (player.release) player.release();
 				message.textContent = video ? (src == 'video.mp4' && !document.getElementById('hls-preview').hidden ?
-					'MP4 requires HEVC support. Try HLS or MJPEG.' : 'Video playback failed. Try MJPEG.') :
+					'Cannot play this MP4 codec. Try HLS or MJPEG.' : 'Video playback failed. Try MJPEG.') :
 					'MJPEG preview unavailable. Check the camera settings.';
 			};
 			if (video) {
@@ -557,7 +557,8 @@
 			document.body.classList.add('video-settings');
 			apiRead('mp4', function(stream) {
 				document.getElementById('video-summary').textContent =
-					stream.width + ' × ' + stream.height + ' · ' + stream.fps + ' fps · H.265 VBR';
+					stream.width + ' × ' + stream.height + ' · ' + stream.fps + ' fps · ' +
+					(stream.h265 ? 'H.265 ' : 'H.264 ') + stream.mode;
 			}, true);
 			var form = document.getElementById('video-form');
 			var fields = {
@@ -816,7 +817,7 @@
 				<p id="video-summary"></p>
 				<div class="video-grid">
 					<fieldset disabled>
-						<legend>H.265 video</legend>
+						<legend>Main video</legend>
 						<label for="mp4_bitrate">Max bitrate (kbps)</label>
 						<label for="mp4_gop">Keyframe interval (frames)</label>
 					</fieldset>

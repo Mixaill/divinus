@@ -117,7 +117,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         {"vi_chn", "ImgRect_X", "0"},
         {"vi_chn", "ImgRect_Y", "20"},
     };
-    if (!cfg->mp4_enable || !cfg->mp4_codecH265 || cfg->mp4_mode != HAL_VIDMODE_VBR ||
+    if (!cfg->mp4_enable || cfg->mp4_mode != HAL_VIDMODE_VBR || cfg->mp4_profile > 2 ||
         cfg->mp4_width != WIDTH || cfg->mp4_height != HEIGHT ||
         (cfg->mp4_fps != 30 && cfg->mp4_fps != 25) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
@@ -136,7 +136,7 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile)
         (!cfg->rtsp_enable && !cfg->web_port && !cfg->stream_enable &&
             !(cfg->record_enable && cfg->record_continuous)) ||
         (cfg->antiflicker && cfg->antiflicker != 50 && cfg->antiflicker != 60))
-        HAL_ERROR("v5", "Expected one 3840x2160 H.265 VBR stream at 25 or 30 fps\n");
+        HAL_ERROR("v5", "Expected one 3840x2160 H.264 or H.265 VBR stream at 25 or 30 fps\n");
 
     FILE *file = fopen(cfg->sensor_config, "r");
     struct IniConfig ini = {0};
@@ -395,25 +395,44 @@ static int output_init(const struct AppConfig *cfg)
 
 static int encoder_init(const struct AppConfig *cfg)
 {
+    bool hevc = cfg->mp4_codecH265;
     ot_venc_chn_attr attr = {
-        .venc_attr = { .type = OT_PT_H265, .max_pic_width = WIDTH,
-            .max_pic_height = HEIGHT, .buf_size = WIDTH * HEIGHT, .h265_attr.frame_buf_ratio = 100,
+        .venc_attr = { .type = hevc ? OT_PT_H265 : OT_PT_H264, .max_pic_width = WIDTH,
+            .max_pic_height = HEIGHT, .buf_size = WIDTH * HEIGHT,
+            .profile = hevc ? 0 : cfg->mp4_profile,
             .pic_width = WIDTH, .pic_height = HEIGHT, .is_by_frame = TD_TRUE },
-        .rc_attr = { .rc_mode = OT_VENC_RC_MODE_H265_VBR,
-            .h265_vbr = { .gop = cfg->mp4_gop, .stats_time = 2,
-                .src_frame_rate = cfg->mp4_fps, .dst_frame_rate = cfg->mp4_fps,
-                .max_bit_rate = cfg->mp4_bitrate } },
+        .rc_attr = { .rc_mode = hevc ? OT_VENC_RC_MODE_H265_VBR : OT_VENC_RC_MODE_H264_VBR },
         .gop_attr = { .gop_mode = OT_VENC_GOP_MODE_NORMAL_P, .normal_p.ip_qp_delta = 2 }
     };
-    ot_venc_h265_vui vui;
+    ot_venc_h264_vbr rate = { .gop = cfg->mp4_gop, .stats_time = 2,
+        .src_frame_rate = cfg->mp4_fps, .dst_frame_rate = cfg->mp4_fps,
+        .max_bit_rate = cfg->mp4_bitrate };
+    if (hevc) {
+        attr.venc_attr.h265_attr.frame_buf_ratio = 100;
+        attr.rc_attr.h265_vbr = rate;
+    } else {
+        attr.venc_attr.h264_attr.frame_buf_ratio = 100;
+        attr.rc_attr.h264_vbr = rate;
+    }
     ot_venc_start_param start = { .recv_pic_num = -1 };
     TRY(ss_mpi_venc_create_chn(0, &attr));
     state.encoder = true;
-    TRY(ss_mpi_venc_get_h265_vui(0, &vui));
-    vui.vui_time_info.timing_info_present_flag = 1;
-    vui.vui_time_info.num_units_in_tick = 1;
-    vui.vui_time_info.time_scale = cfg->mp4_fps;
-    TRY(ss_mpi_venc_set_h265_vui(0, &vui));
+    if (hevc) {
+        ot_venc_h265_vui vui;
+        TRY(ss_mpi_venc_get_h265_vui(0, &vui));
+        vui.vui_time_info.timing_info_present_flag = 1;
+        vui.vui_time_info.num_units_in_tick = 1;
+        vui.vui_time_info.time_scale = cfg->mp4_fps;
+        TRY(ss_mpi_venc_set_h265_vui(0, &vui));
+    } else {
+        ot_venc_h264_vui vui;
+        TRY(ss_mpi_venc_get_h264_vui(0, &vui));
+        vui.vui_time_info.timing_info_present_flag = 1;
+        vui.vui_time_info.fixed_frame_rate_flag = 1;
+        vui.vui_time_info.num_units_in_tick = 1;
+        vui.vui_time_info.time_scale = 2 * cfg->mp4_fps;
+        TRY(ss_mpi_venc_set_h264_vui(0, &vui));
+    }
     TRY(ss_mpi_venc_start_chn(0, &start));
     state.receiving = true;
     TRY(ss_mpi_sys_bind(&vpss, &venc));
@@ -421,11 +440,19 @@ static int encoder_init(const struct AppConfig *cfg)
     int fd = ss_mpi_venc_get_fd(0);
     if (fd < 0) return fd;
     channel = (hal_chnstate){ .fileDesc = fd, .enable = true,
-        .mainLoop = true, .payload = HAL_VIDCODEC_H265 };
+        .mainLoop = true, .payload = hevc ? HAL_VIDCODEC_H265 : HAL_VIDCODEC_H264 };
     return 0;
 }
 
-/* Change only fields supported on the running H.265 VBR channel. Keep
+/* OT defines both VBR layouts with the same type. */
+static ot_venc_h264_vbr *vbr(ot_venc_rc_attr *rc)
+{
+    if (rc->rc_mode == OT_VENC_RC_MODE_H265_VBR) return &rc->h265_vbr;
+    if (rc->rc_mode == OT_VENC_RC_MODE_H264_VBR) return &rc->h264_vbr;
+    return NULL;
+}
+
+/* Change only fields supported on the running VBR channel. Keep
  * the VI, ISP, VPSS and encoder bindings in place for existing clients. */
 enum v5_result v5_update_video(const struct v5_settings *next)
 {
@@ -435,16 +462,16 @@ enum v5_result v5_update_video(const struct v5_settings *next)
     pthread_mutex_lock(&encoder_lock);
     if (!state.ready || !keepRunning ||
         ss_mpi_venc_get_chn_attr(0, &enc) || ss_mpi_vpss_get_chn_attr(0, 0, &out) ||
-        enc.rc_attr.rc_mode != OT_VENC_RC_MODE_H265_VBR)
+        !vbr(&enc.rc_attr))
         goto done;
 
     ot_venc_chn_attr prev_enc = enc;
     ot_vpss_chn_attr prev_out = out;
-    bool video = enc.rc_attr.h265_vbr.gop != next->gop ||
-                 enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate;
+    bool video = vbr(&enc.rc_attr)->gop != next->gop ||
+                 vbr(&enc.rc_attr)->max_bit_rate != next->bitrate;
     bool image = out.mirror_en != next->mirror || out.flip_en != next->flip;
-    enc.rc_attr.h265_vbr.gop = next->gop;
-    enc.rc_attr.h265_vbr.max_bit_rate = next->bitrate;
+    vbr(&enc.rc_attr)->gop = next->gop;
+    vbr(&enc.rc_attr)->max_bit_rate = next->bitrate;
     out.mirror_en = next->mirror;
     out.flip_en = next->flip;
 
@@ -452,8 +479,9 @@ enum v5_result v5_update_video(const struct v5_settings *next)
     if (image && ss_mpi_vpss_set_chn_attr(0, 0, &out)) goto undo_video;
     if (ss_mpi_venc_get_chn_attr(0, &check_enc) ||
         ss_mpi_vpss_get_chn_attr(0, 0, &check_out) ||
-        check_enc.rc_attr.h265_vbr.gop != next->gop ||
-        check_enc.rc_attr.h265_vbr.max_bit_rate != next->bitrate ||
+        check_enc.rc_attr.rc_mode != enc.rc_attr.rc_mode ||
+        vbr(&check_enc.rc_attr)->gop != next->gop ||
+        vbr(&check_enc.rc_attr)->max_bit_rate != next->bitrate ||
         check_out.mirror_en != next->mirror || check_out.flip_en != next->flip ||
         (image && state.preview && v5_mjpeg_orientation(next->mirror, next->flip)) ||
         (image && state.hls && v5_hls_orientation(next->mirror, next->flip))) {
@@ -499,7 +527,7 @@ void v5_video_request_idr(void)
 /* B040 can aggregate VPS, SPS, PPS and the IDR in one Annex B pack.
  * The HTTP muxer consumes offsets including the start codes. Leave an
  * unindexable pack to the RTSP splitter, never describe a partial frame. */
-static void index_hevc(hal_vidpack *pack)
+static void index_video(hal_vidpack *pack, bool hevc)
 {
     const unsigned char *data = pack->data;
     unsigned int len = pack->length, off = nal_find_startcode(data, 0, len);
@@ -509,10 +537,10 @@ static void index_hevc(hal_vidpack *pack)
     while (off < len) {
         unsigned int start = off + (data[off + 2] == 1 ? 3 : 4);
         unsigned int next = nal_find_startcode(data, start, len);
-        if (next - start < 2 || count >= sizeof(pack->nalu) / sizeof(pack->nalu[0]))
+        if (next - start < (hevc ? 2 : 1) || count >= sizeof(pack->nalu) / sizeof(pack->nalu[0]))
             return;
         pack->nalu[count++] = (hal_vidnalu){
-            .offset = off, .length = next - off, .type = (data[start] >> 1) & 63
+            .offset = off, .length = next - off, .type = hevc ? (data[start] >> 1) & 63 : data[start] & 31
         };
         off = next;
     }
@@ -532,11 +560,12 @@ static int deliver_frame(const ot_venc_stream *stream)
         packs[i].timestamp = p->pts;
         /* Multiple NALs per pack must take the RTP Annex B splitter. */
         if (app_config.web_port || app_config.record_enable || app_config.stream_enable) {
-            index_hevc(&packs[i]);
+            index_video(&packs[i], app_config.mp4_codecH265);
         } else if (p->data_num == 1) {
             packs[i].naluCnt = 1;
             packs[i].nalu[0].length = packs[i].length;
-            packs[i].nalu[0].type = p->data_type.h265_type;
+            packs[i].nalu[0].type = app_config.mp4_codecH265 ?
+                p->data_type.h265_type : p->data_type.h264_type;
         }
     }
     return state.deliver(0, &frame);
@@ -571,7 +600,8 @@ static void *video_run(void *arg)
             break;
         }
         idle = 0;
-        if (++frames == 2) HAL_INFO("v5", "First two HEVC frames delivered\n");
+        if (++frames == 2) HAL_INFO("v5", "First two %s frames delivered\n",
+            app_config.mp4_codecH265 ? "HEVC" : "AVC");
     }
     return NULL;
 }
@@ -608,8 +638,9 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         state.hls = true;
     }
     strcpy(sensor, "imx585");
-    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u H265 VBR %u kbps GOP %u sensor=%s lane=%u\n",
-        state.profile->bits, cfg->mp4_fps, cfg->mp4_bitrate, cfg->mp4_gop,
+    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB 3840x2160@%u %s VBR %u kbps GOP %u sensor=%s lane=%u\n",
+        state.profile->bits, cfg->mp4_fps, cfg->mp4_codecH265 ? "H265" : "H264",
+        cfg->mp4_bitrate, cfg->mp4_gop,
         state.profile->object, state.profile->rate);
     pthread_mutex_lock(&encoder_lock);
     state.ready = true;
