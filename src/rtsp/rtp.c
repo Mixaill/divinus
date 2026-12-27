@@ -237,6 +237,11 @@ static inline int __rtp_send_eachconnection(struct list_t *e, void *v)
     MUST(con = trans->con, return FAILURE);
     if (!con->trans[track_id].server_port_rtp && !con->trans[track_id].is_tcp) return SUCCESS;
 
+    if (track_id == 0 && con->trans[0].wait_vps) {
+        if (((rtp->packet.payload[0] >> 1) & 63) != H265_NAL_TYPE_VPS)
+            return SUCCESS;
+        con->trans[0].wait_vps = 0;
+    }
     rtp->packet.header.seq = htons(con->trans[track_id].rtp_seq);
     con->trans[track_id].rtp_timestamp = track_id ? __frame_ts_audio : __frame_ts_video;
     rtp->packet.header.ts = htonl(con->trans[track_id].rtp_timestamp);

@@ -84,7 +84,7 @@ int main(int argc, char *argv[]) {
                 HAL_ERROR("rtsp", "One or both credential fields have been left empty!\n");
         }
         rtspHandle = rtsp_create_configured(RTSP_MAXIMUM_CONNECTIONS,
-            app_config.rtsp_port, 1, user, pass);
+            app_config.rtsp_port, 1, user, pass, app_config.mp4_fps, plat == HAL_PLATFORM_V5);
         if (!rtspHandle)
             HAL_ERROR("rtsp", "Cannot start listener!\n");
         rtsp_latch_audio_codec();

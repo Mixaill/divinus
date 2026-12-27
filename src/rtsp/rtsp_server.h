@@ -42,7 +42,7 @@ extern rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int pri
 extern void rtsp_configure_auth(rtsp_handle h, const char *user, const char *pass);
 
 rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int priority,
-    const char *user, const char *pass);
+    const char *user, const char *pass, unsigned int video_fps, int start_at_vps);
 
 extern int rtsp_tick(rtsp_handle h);
 

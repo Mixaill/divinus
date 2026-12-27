@@ -92,6 +92,7 @@ typedef struct {
     unsigned short rtp_seq;
     unsigned int rtp_timestamp;
     char is_tcp;
+    char wait_vps;
     unsigned char channel_rtp;
     unsigned char channel_rtcp;
 } transport_t;
@@ -149,6 +150,8 @@ struct __rtsp_obj_t {
     char isAuthOn;
     char user[32];
     char pass[33];
+    unsigned int video_fps;
+    char start_at_vps;
 };
 
 struct sock_select_t {

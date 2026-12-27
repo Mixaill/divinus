@@ -179,6 +179,9 @@ static void __method_parameter(struct connection_item_t *p, rtsp_handle h)
 
 static void __method_describe(struct connection_item_t *p, rtsp_handle h)
 {
+    char rate[48] = "";
+    if (h->video_fps)
+        snprintf(rate, sizeof(rate), "a=framerate:%u\r\n", h->video_fps);
     char sdp[__RTSP_TCP_BUF_SIZE];
 
     const char baseRtp[] =
@@ -221,11 +224,11 @@ static void __method_describe(struct connection_item_t *p, rtsp_handle h)
         snprintf(sdp, __RTSP_TCP_BUF_SIZE- 1,
                 "%sm=video 0 RTP/AVP 96\r\n"
                 "a=control:track=0\r\n"
-                "a=rtpmap:96 H265/90000\r\n"
+                "a=rtpmap:96 H265/90000\r\n%s"
                 "a=fmtp:96 sprop-vps=%s;"
                 " sprop-sps=%s;"
                 " sprop-pps=%s;%s",
-                baseRtp,
+                baseRtp, rate,
                 h->sprop_vps_b64->result,
                 h->sprop_sps_b64->result,
                 h->sprop_pps_b64->result,
@@ -362,6 +365,9 @@ static void __method_play(struct connection_item_t *p, rtsp_handle h)
         ASSERT(__rtcp_send_sr(p, p->track_id) == SUCCESS, return);
     }
 
+    /* V5 emits the VPS before each IDR. An older P frame may already
+       be queued when PLAY requests the new key frame. */
+    p->trans[0].wait_vps = h->start_at_vps;
     p->con_state = __CON_S_PLAYING;
 
     request_idr();
@@ -937,11 +943,11 @@ void rtsp_finish(rtsp_handle h)
 
 rtsp_handle rtsp_create(unsigned char max_con, unsigned int port, int priority)
 {
-    return rtsp_create_configured(max_con, port, priority, NULL, NULL);
+    return rtsp_create_configured(max_con, port, priority, NULL, NULL, 0, 0);
 }
 
 rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int priority,
-    const char *user, const char *pass)
+    const char *user, const char *pass, unsigned int video_fps, int start_at_vps)
 {
     rtsp_handle       nh = NULL;
 
@@ -952,6 +958,8 @@ rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int
     TALLOC(nh, return NULL);
 
     rtsp_configure_auth(nh, user, pass);
+    nh->video_fps = video_fps;
+    nh->start_at_vps = start_at_vps;
     nh->audioPt = 255;
     nh->max_con = max_con;
     nh->port = port;
