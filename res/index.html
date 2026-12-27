@@ -522,10 +522,13 @@
 					}
 					if (status.video_settings) {
 						setupVideoSettings(status.osd_slots);
+						setupRecording();
 						if (status.osd_slots) setupOverlay(status.osd_slots);
 						if (status.night_settings) setupNightSettings();
 					}
 					else {
+						apiRead('record');
+						toggleRecord(document.getElementById('record_state'));
 						duplicateRows('osd', 10);
 						for (var i = 0; i < 10; i++) apiRead('osd/' + i);
 						apiRead('isp');
@@ -580,6 +583,47 @@
 			});
 
 			setupForm('video', 'settings', fields);
+		}
+
+		function setupRecording() {
+			var panel = document.getElementById('record-panel');
+			var button = document.getElementById('record-button');
+			var message = document.getElementById('record-message');
+			var busy = false, recording = false;
+			function refresh(action) {
+				if (busy) return;
+				busy = button.disabled = true;
+				var req = new XMLHttpRequest();
+				req.open(action ? 'POST' : 'GET', '/api/record');
+				req.timeout = 10000;
+				if (action) {
+					req.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+					req.setRequestHeader('X-Divinus', '1');
+				}
+				req.onloadend = function() {
+					busy = false;
+					var data;
+					try { data = JSON.parse(req.responseText); } catch (e) {}
+					if (!data || req.status != 200) {
+						message.textContent = 'Could not confirm recording. Check the storage device.';
+						return;
+					}
+					panel.hidden = !data.enable;
+					if (!data.enable) return;
+					recording = data.recording;
+					button.disabled = !data.writable || data.continuous;
+					button.textContent = recording ? 'Stop recording' : 'Start recording';
+					button.className = recording ? 'btn error' : 'btn primary';
+					message.textContent = (recording ? 'Recording to ' : 'Destination: ') + data.path +
+						(data.continuous ? ' (continuous)' : '');
+				};
+				req.send(action ? 'action=' + action : null);
+			}
+			button.onclick = function() { refresh(recording ? 'stop' : 'start'); };
+			refresh();
+			setInterval(function() {
+				if (!panel.hidden && location.hash == '#media') refresh();
+			}, 5000);
 		}
 
 		function setupOverlay(count) {
@@ -702,9 +746,7 @@
 			every5Sec();
 			apiRead('night');
 			apiRead('onvif');
-			apiRead('record');
 			apiRead('rtsp');
-			toggleRecord(document.getElementById('record_state'));
 			apiRead('time');
 
 
@@ -787,6 +829,13 @@
 					<a href="#status" class="btn">Close</a>
 				</div>
 			</form>
+			<fieldset id="record-panel" hidden>
+				<legend>Recordings</legend>
+				<div class="actions">
+					<span id="record-message" role="status" style="overflow-wrap:anywhere"></span>
+					<button type="button" class="btn" id="record-button" disabled>Start recording</button>
+				</div>
+			</fieldset>
 			<div class="row">
     			<div class="6 col box">
     				<fieldset>
