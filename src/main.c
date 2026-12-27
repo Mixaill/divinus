@@ -20,6 +20,26 @@ volatile char graceful = 0, keepRunning = 1;
 
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_night.h"
+#include <dirent.h>
+#include <fcntl.h>
+
+/* Close any lingering client and SDK descriptors at exec, after workers
+ * have drained. A restarted instance must be able to bind its own ports. */
+static void restart(char **argv)
+{
+    DIR *dir = opendir("/proc/self/fd");
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            int fd = atoi(entry->d_name);
+            if (fd > STDERR_FILENO) fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        closedir(dir);
+    }
+    execv("/proc/self/exe", argv);
+    perror("Restarting Divinus");
+}
+
 static volatile sig_atomic_t raw_requested;
 static void request_raw(int signo) {
     (void)signo;
@@ -184,7 +204,12 @@ int main(int argc, char *argv[]) {
 
     if (graceful) {
         fprintf(stderr, "Restarting...\n");
+#ifdef DIVINUS_HISI_V5
+        restart(argv);
+        return EXIT_FAILURE;
+#else
         execvp(argv[0], argv);
+#endif
     }
 
     fprintf(stderr, "Main thread is shutting down...\n");

@@ -720,6 +720,18 @@ static enum v5_result recording_command(char *form)
     return V5_OK;
 }
 
+static int restart_status(char *out, size_t size)
+{
+    return snprintf(out, size, "\"restarting\":%s", graceful ? "true" : "false");
+}
+
+static enum v5_result restart_command(char *form)
+{
+    if (strcmp(form, "action=restart") || !keepRunning || record_active()) return V5_INVALID;
+    graceful = 1;
+    return V5_OK;
+}
+
 static void camera_settings(http_request_t *req, int (*read_status)(char *, size_t),
                             enum v5_result (*write_form)(char *), int overlay)
 {
@@ -899,6 +911,11 @@ void respond_request(http_request_t *req) {
 #ifdef DIVINUS_HISI_V5
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/profile") && !req->query) {
         camera_settings(req, v5_profile_status, v5_profile_write, -1);
+        return;
+    }
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/restart") && !req->query) {
+        camera_settings(req, restart_status, restart_command, -1);
+        if (graceful) keepRunning = 0;
         return;
     }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/isp") && !req->query) {
