@@ -5,6 +5,10 @@
 #include "hal/hisi/v5_settings.h"
 #include "hal/hisi/v5_night.h"
 #include "hal/hisi/v5_hls.h"
+#ifdef DIVINUS_WEBRTC
+#include "webrtc.h"
+#include "ss_mpi_sys.h"
+#endif
 #include "hal/hisi/v5_osd.h"
 #include "hal/hisi/v5_profile.h"
 #include "hal/hisi/v5_services.h"
@@ -818,6 +822,57 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
 }
 #endif
 
+#ifdef DIVINUS_WEBRTC
+static bool webrtc_enabled(void)
+{
+    return app_config.web_enable_auth && !app_config.web_auth_skiplocal &&
+           *app_config.web_auth_user && *app_config.web_auth_pass;
+}
+
+static void signal_webrtc(http_request_t *req)
+{
+    const char *header = request_header("X-Divinus");
+    const char *session = request_header("X-Divinus-Session");
+    int fd = req->clntFd;
+    if (!EQUALS(req->method, "POST")) return send_http_error(fd, 405);
+    if (!webrtc_enabled() || !header || strcmp(header, "1")) return send_http_error(fd, 403);
+    if (req->query || req->paysize <= 0 || req->paysize >= WEBRTC_SDP ||
+        req->total - req->header_len != req->paysize || memchr(req->payload, 0, req->paysize))
+        return send_http_error(fd, 400);
+
+    char sdp[WEBRTC_SDP] = "", token[WEBRTC_TOKEN] = "", clock[64] = "";
+    int rc;
+    if (!strcmp(req->payload, "offer")) {
+        struct sockaddr_in local;
+        socklen_t len = sizeof(local);
+        char address[INET_ADDRSTRLEN];
+        if (getsockname(fd, (struct sockaddr *)&local, &len) || local.sin_family != AF_INET ||
+            !inet_ntop(AF_INET, &local.sin_addr, address, sizeof(address)))
+            return send_http_error(fd, 503);
+        rc = webrtc_offer(address, token, sdp);
+    } else if (!strcmp(req->payload, "stop")) {
+        rc = webrtc_close(session);
+    } else {
+        /* Pair the RTP timeline with the encoder clock. The browser can
+         * estimate PTS-to-display delay without synchronizing wall clocks. */
+        uint32_t base;
+        td_u64 pts;
+        rc = webrtc_answer(session, req->payload, &base);
+        if (!rc && !ss_mpi_sys_get_cur_pts(&pts))
+            snprintf(clock, sizeof(clock), "X-Divinus-RTP-Time: %u\r\n", webrtc_ticks(base, pts));
+    }
+    if (rc) return send_http_error(fd, rc);
+
+    char reply[WEBRTC_SDP + 256];
+    int n = snprintf(reply, sizeof(reply),
+        "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\n"
+        "X-Divinus-Session: %s\r\nContent-Type: application/sdp\r\n"
+        "%sContent-Length: %zu\r\n\r\n%s", token, clock, strlen(sdp), sdp);
+    if (n < 0 || (size_t)n >= sizeof(reply)) return send_http_error(fd, 500);
+    send_and_close(fd, reply, n);
+}
+#endif
+
 void respond_request(http_request_t *req) {
     char response[8192] = {0};
     int respLen = 0;
@@ -945,6 +1000,12 @@ void respond_request(http_request_t *req) {
     }
 
 #ifdef DIVINUS_HISI_V5
+#ifdef DIVINUS_WEBRTC
+    if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/webrtc")) {
+        signal_webrtc(req);
+        return;
+    }
+#endif
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/time") && !req->query) {
         camera_settings(req, clock_status, clock_command, -1);
         return;
@@ -1818,12 +1879,18 @@ void respond_request(http_request_t *req) {
             "\r\n"
             "{\"chip\":\"%s\",\"loadavg\":[%.2f,%.2f,%.2f],\"memory\":\"%s\","
 #ifdef DIVINUS_HISI_V5
+#ifdef DIVINUS_WEBRTC
+            "\"webrtc\":%s,"
+#endif
             "\"osd_slots\":%u,\"hls\":true,\"video_settings\":true,\"night_settings\":%s,"
 #endif
             "\"sensor\":\"%s\",\"temp\":\"%s\",\"uptime\":\"%s\"}",
             chip, si.loads[0] / 65536.0, si.loads[1] / 65536.0, si.loads[2] / 65536.0,
             memory,
 #ifdef DIVINUS_HISI_V5
+#ifdef DIVINUS_WEBRTC
+            webrtc_enabled() ? "true" : "false",
+#endif
             app_config.osd_enable ? V5_OSD_COUNT : 0,
             app_config.night_mode_enable ? "true" : "false",
 #endif
@@ -2052,6 +2119,10 @@ int server_start() {
         size_t stacksize;
         pthread_attr_getstacksize(&thread_attr, &stacksize);
         size_t new_stacksize = app_config.web_server_thread_stack_size;
+#ifdef DIVINUS_WEBRTC
+        /* SDP parsing and ephemeral certificate generation use the HTTP stack. */
+        if (new_stacksize < 256 * 1024) new_stacksize = 256 * 1024;
+#endif
         if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
             HAL_WARNING("server", "Can't set stack size %zu\n", new_stacksize);
         if (pthread_create(

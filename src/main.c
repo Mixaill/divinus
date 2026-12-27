@@ -7,6 +7,7 @@
 #include "rtsp/rtsp_server.h"
 #include "server.h"
 #include "watchdog.h"
+#include "webrtc.h"
 
 #include <getopt.h>
 #include <signal.h>
@@ -192,6 +193,9 @@ int main(int argc, char *argv[]) {
     }
 
     if (app_config.web_port) server_stop();
+#ifdef DIVINUS_WEBRTC
+    webrtc_stop();
+#endif
 
     network_stop();
 

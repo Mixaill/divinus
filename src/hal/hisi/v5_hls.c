@@ -1,6 +1,7 @@
 #ifdef DIVINUS_HISI_V5
 #include "v5_hal.h"
 #include "v5_hls.h"
+#include "../../webrtc.h"
 #include "../../fmt/moov.h"
 #include "../../fmt/moof.h"
 #include "../../server.h"
@@ -62,7 +63,12 @@ static int start(void)
     ot_venc_chn_attr attr = {
         .venc_attr = { .type = OT_PT_H264, .max_pic_width = HLS_WIDTH,
             .max_pic_height = HLS_HEIGHT, .buf_size = HLS_WIDTH * HLS_HEIGHT,
-            .profile = 1, .h264_attr.frame_buf_ratio = 100,
+#ifdef DIVINUS_WEBRTC
+            .profile = 0, /* WebRTC constrained baseline, no B frames */
+#else
+            .profile = 1,
+#endif
+            .h264_attr.frame_buf_ratio = 100,
             .pic_width = HLS_WIDTH, .pic_height = HLS_HEIGHT, .is_by_frame = TD_TRUE },
         .rc_attr = { .rc_mode = OT_VENC_RC_MODE_H264_VBR,
             .h264_vbr = { .gop = HLS_FPS, .stats_time = 2,
@@ -119,6 +125,10 @@ static bool finish_session(bool interrupted)
 struct mux {
     char sps[256], pps[256];
     unsigned sps_len, pps_len, frames;
+#ifdef DIVINUS_WEBRTC
+    bool rtc_only, need_idr;
+    unsigned since_idr;
+#endif
     struct BitBuf data;
     struct SampleInfo samples[HLS_FPS];
 };
@@ -207,6 +217,9 @@ static int read_frame(struct mux *m)
     if (status.cur_packs > 64) return -1;
     ot_venc_stream stream = {.pack = pack, .pack_cnt = status.cur_packs};
     CALL(ss_mpi_venc_get_stream(1, &stream, 500));
+#ifdef DIVINUS_WEBRTC
+    uint64_t pts = stream.pack_cnt ? pack[0].pts : 0;
+#endif
     bool idr = false;
     int result = 0;
     unsigned start = m->data.offset;
@@ -226,6 +239,18 @@ static int read_frame(struct mux *m)
     }
     if (result < 0) return -1;
     if (m->data.offset == start) return 0; /* parameter sets only */
+#ifdef DIVINUS_WEBRTC
+    webrtc_video(pts, idr, m->sps, m->sps_len, m->pps, m->pps_len,
+                 m->data.buf + start, m->data.offset - start);
+    if (idr) {
+        m->since_idr = 0;
+        m->need_idr = false;
+    } else if (m->since_idr < HLS_FPS) ++m->since_idr;
+    if (m->rtc_only) {
+        m->data.offset = 0;
+        return 0;
+    }
+#endif
     if (!m->frames && !idr) {
         m->data.offset = 0;
         return 0;
@@ -236,21 +261,49 @@ static int read_frame(struct mux *m)
     return m->frames == HLS_FPS ? publish(m) : 0;
 }
 
+/* Keep one hardware AVC channel. WebRTC consumes individual pictures, and
+ * the HLS playlist retains its independent idle timeout and GOP boundaries. */
+static bool preview_needed(void)
+{
+#ifdef DIVINUS_WEBRTC
+    if (webrtc_poll()) return true;
+#endif
+    return now() < expires;
+}
+
 void *v5_hls_run(void *arg)
 {
     (void)arg;
     pthread_mutex_lock(&lock);
     while (keepRunning) {
-        if (now() >= expires) {
+        if (!preview_needed()) {
             if (available) finish_session(false);
             pthread_mutex_unlock(&lock);
-            usleep(100000);
+            usleep(20000);
             pthread_mutex_lock(&lock);
             continue;
         }
         struct mux mux = {0};
         struct pollfd fd = { .fd = start(), .events = POLLIN };
-        while (fd.fd >= 0 && keepRunning && now() < expires) {
+        while (fd.fd >= 0 && keepRunning && preview_needed()) {
+#ifdef DIVINUS_WEBRTC
+            /* A playlist needs full one-second GOPs. Release expired fragments
+             * and avoid building any MP4 boxes during WebRTC-only viewing. */
+            bool hls = now() < expires;
+            bool join_hls = mux.rtc_only && hls;
+            mux.rtc_only = !hls;
+            if (mux.rtc_only) {
+                if (expires) finish_session(false);
+                mux.frames = mux.data.offset = 0;
+            }
+            /* Coalesce PLI bursts. A fresh encoder already starts with an IDR. */
+            if (webrtc_needs_idr()) mux.need_idr = true;
+            if (join_hls || (mux.need_idr && mux.rtc_only && mux.since_idr >= 3)) {
+                if (ss_mpi_venc_request_idr(1, TD_TRUE))
+                    HAL_WARNING("hls", "Cannot refresh preview, waiting for next IDR\n");
+                mux.need_idr = false;
+            }
+#endif
             pthread_mutex_unlock(&lock);
             int rc = poll(&fd, 1, 2500);
             bool failed = rc < 0 && errno == EINTR ? false :
@@ -263,7 +316,7 @@ void *v5_hls_run(void *arg)
         }
         free(mux.data.buf);
         stop();
-        if (finish_session(keepRunning && fd.fd >= 0)) {
+        if (finish_session(keepRunning && fd.fd >= 0) || preview_needed()) {
             pthread_mutex_unlock(&lock);
             usleep(100000);
             pthread_mutex_lock(&lock);
