@@ -1,4 +1,7 @@
 #include "region.h"
+#ifdef DIVINUS_HISI_V5
+#include "hal/hisi/v5_region.h"
+#endif
 #include <math.h>
 
 osd osds[MAX_OSD];
@@ -402,7 +405,12 @@ found_font:;
                     hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
                         .x = osds[id].posx, .y = osds[id].posy };
                     switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+                        case HAL_PLATFORM_V5:
+                            if (v5_region_set(id, rect, osds[id].opal, &bitmap))
+                                HAL_DANGER("osd", "Cannot display region %d\n", id);
+                            break;
+#elif defined(__ARM_PCS_VFP)
                         case HAL_PLATFORM_I6:
                             i6_region_create(id, rect, osds[id].opal);
                             i6_region_setbitmap(id, &bitmap);
@@ -488,7 +496,12 @@ found_font:;
                         hal_rect rect = { .height = bitmap.dim.height, .width = bitmap.dim.width,
                             .x = osds[id].posx, .y = osds[id].posy };
                         switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+                            case HAL_PLATFORM_V5:
+                                if (v5_region_set(id, rect, osds[id].opal, &bitmap))
+                                    HAL_DANGER("osd", "Cannot display region %d\n", id);
+                                break;
+#elif defined(__ARM_PCS_VFP)
                             case HAL_PLATFORM_I6:
                                 i6_region_create(id, rect, osds[id].opal);
                                 i6_region_setbitmap(id, &bitmap);
@@ -557,7 +570,9 @@ found_font:;
                 }
                 else
                     switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+                        case HAL_PLATFORM_V5: v5_region_remove(id); break;
+#elif defined(__ARM_PCS_VFP)
                         case HAL_PLATFORM_I6:  i6_region_destroy(id); break;
                         case HAL_PLATFORM_I6C: i6c_region_destroy(id); break;
                         case HAL_PLATFORM_M6:  m6_region_destroy(id); break;
@@ -586,12 +601,15 @@ found_font:;
     }
 
     switch (plat) {
-#if defined(__ARM_PCS_VFP)
+#ifdef DIVINUS_HISI_V5
+        case HAL_PLATFORM_V5: v5_region_stop(); break;
+#elif defined(__ARM_PCS_VFP)
         case HAL_PLATFORM_I6:  i6_region_deinit(); break;
         case HAL_PLATFORM_I6C: i6c_region_deinit(); break;
         case HAL_PLATFORM_M6:  m6_region_deinit(); break;
 #endif
     }
+    return NULL;
 }
 
 int region_start() {
