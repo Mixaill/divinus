@@ -49,10 +49,12 @@ const char *const v5_mode_names[V5_MODE_COUNT] = {
 };
 
 /* RX0 must skip 20 optical black lines, halved by 2x2 binning. */
-const v5_profile v5_modes[V5_MODE_COUNT] = {
+const v5_profile v5_modes[V5_READOUT_COUNT] = {
     [V5_LINEAR] = {"g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
     [V5_CROP]   = {"g_sns_imx585_crop_obj",  12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20},
     [V5_BIN]    = {"g_sns_imx585_bin_obj",   12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10},
+    [V5_CROP60] = {"g_sns_imx585_crop60_obj",12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20},
+    [V5_BIN60]  = {"g_sns_imx585_bin60_obj", 12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10},
     [V5_HDR12]  = {"g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
     [V5_HDR16]  = {"g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0, 3840, 2160, 20},
     [V5_DOL2]   = {"g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1, 3840, 2160, 20},
@@ -75,7 +77,7 @@ static struct {
 int v5_sensor_mode(void)
 {
     pthread_mutex_lock(&encoder_lock);
-    int mode = state.ready ? (int)(state.profile - v5_modes) : -1;
+    int mode = state.ready ? v5_mode_index(state.profile) : -1;
     pthread_mutex_unlock(&encoder_lock);
     return mode;
 }
@@ -116,7 +118,7 @@ static const v5_profile *select_profile(struct IniConfig *ini)
     if (parse_int(ini, "vi_dev", "DevRect_w", 1, MAX_WIDTH, &width) ||
         parse_int(ini, "vi_dev", "DevRect_h", 1, MAX_HEIGHT, &height) ||
         parse_int(ini, "vi_chn", "ImgRect_Y", 0, 20, &top)) return NULL;
-    for (size_t i = 0; i < V5_MODE_COUNT; ++i) {
+    for (size_t i = 0; i < V5_READOUT_COUNT; ++i) {
         const v5_profile *p = &v5_modes[i];
         if (width != p->width || height != p->height || top != p->ob_lines) continue;
         char b[16], r[16], m[16];
@@ -151,12 +153,12 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         cfg->mp4_width < MAX_WIDTH / 15 || cfg->mp4_width > MAX_WIDTH ||
         cfg->mp4_height < MAX_HEIGHT / 15 || cfg->mp4_height > MAX_HEIGHT ||
         ((cfg->mp4_width | cfg->mp4_height) & 1) ||
-        (!cfg->mp4_fps || cfg->mp4_fps > 30) ||
+        (!cfg->mp4_fps || cfg->mp4_fps > 60) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
         (cfg->audio_enable && cfg->audio_srate != 8000 && cfg->audio_srate != 16000 &&
             cfg->audio_srate != 24000 && cfg->audio_srate != 32000 && cfg->audio_srate != 48000) ||
         (cfg->mjpeg_enable && (cfg->mjpeg_width > MAX_WIDTH || cfg->mjpeg_height > MAX_HEIGHT ||
-            ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || !cfg->mjpeg_fps ||
+            ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || !cfg->mjpeg_fps || cfg->mjpeg_fps > 30 ||
             cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||
         (cfg->jpeg_enable && (cfg->jpeg_width > MAX_WIDTH || cfg->jpeg_height > MAX_HEIGHT)) ||
         (cfg->http_post_enable && (!cfg->jpeg_enable || !*cfg->http_post_host ||
@@ -188,8 +190,8 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         rc = -1;
     }
     int fps;
-    if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 1, 30, &fps) ||
-                !v5_valid_rate(*profile, fps))) rc = -1;
+    if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 1, 60, &fps) ||
+                v5_readout(v5_mode_index(*profile), fps) != *profile)) rc = -1;
     /* The board INI remains the fallback. Switch the entire readout tuple
      * together so no lens window can inherit another mode's RX or WDR. */
     if (!rc && *cfg->sensor_mode) {
@@ -199,7 +201,8 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         else *profile = &v5_modes[i];
     }
     if (cfg->sensor_fps) fps = cfg->sensor_fps;
-    if (!rc && (!v5_valid_rate(*profile, fps) ||
+    if (!rc) *profile = v5_readout(v5_mode_index(*profile), fps);
+    if (!rc && (!*profile ||
                 !v5_fits(*profile, cfg->mp4_width, cfg->mp4_height) || cfg->mp4_fps > fps ||
                 (cfg->mjpeg_enable && (!v5_fits(*profile, cfg->mjpeg_width, cfg->mjpeg_height) ||
                                        cfg->mjpeg_fps > fps)) ||

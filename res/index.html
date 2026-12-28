@@ -810,9 +810,10 @@
 			function updateSensor(mode, fps, changed) {
 				var hd = isHD(mode), fixed = mode == 'dol2';
 				var w = hd ? 1920 : 3840, h = hd ? 1080 : 2160;
-				if (fixed) fps = 30;
+				var maxRate = hd ? 60 : 30;
+				fps = fixed ? 30 : Math.min(fps, maxRate);
 				rate.options.length = 0;
-				for (var i = 30; i >= (fixed ? 30 : 1); --i)
+				for (var i = maxRate; i >= (fixed ? 30 : 1); --i)
 					rate.add(new Option(i + ' fps', i));
 				rate.value = fps;
 				rate.disabled = fixed;
@@ -827,7 +828,8 @@
 						y.value = h;
 					}
 				});
-				fields.fps.max = fields.mfps.max = fps;
+				fields.fps.max = fps;
+				fields.mfps.max = Math.min(fps, 30);
 				if (changed) {
 					if (+fields.fps.value == previousRate || +fields.fps.value > fps) fields.fps.value = fps;
 					if (+fields.mfps.value > fps) fields.mfps.value = fps;
@@ -1230,7 +1232,7 @@
 							<label>Rate control<select name="mode"><option>CBR</option><option>VBR</option><option>QP</option><option>ABR</option><option>AVBR</option></select></label>
 							<label>Width<input name="width" type="number" min="256" max="3840" step="2" required></label>
 							<label>Height<input name="height" type="number" min="144" max="2160" step="2" required></label>
-							<label>Frames per second<input name="fps" type="number" min="1" max="30" required></label>
+							<label>Frames per second<input name="fps" type="number" min="1" max="60" required></label>
 						</fieldset>
 						<fieldset disabled>
 							<legend>Snapshot</legend>

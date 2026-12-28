@@ -30,7 +30,7 @@ static const struct option options[] = {
     {"mp4","mode","mode",0,4,modes},
     {"mp4","width","width",256,3840,NULL},
     {"mp4","height","height",144,2160,NULL},
-    {"mp4","fps","fps",1,30,NULL},
+    {"mp4","fps","fps",1,60,NULL},
     {"jpeg","snapshot","enable",0,1,boolean},
     {"jpeg","jw","width",160,3840,NULL},
     {"jpeg","jh","height",120,2160,NULL},
@@ -47,7 +47,7 @@ static const struct option options[] = {
     {"audio","gain","gain",-60,30,NULL},
     {"audio","bitrate","bitrate",32,320,NULL},
     {"system","sensor_mode","sensor_mode",0,V5_MODE_COUNT-1,v5_mode_names},
-    {"system","sensor_rate","sensor_fps",1,30,NULL}
+    {"system","sensor_rate","sensor_fps",1,60,NULL}
 };
 _Static_assert(sizeof(options) / sizeof(*options) == COUNT, "incomplete startup form");
 static int active[COUNT], saved[COUNT];
@@ -164,9 +164,9 @@ enum v5_result v5_profile_write(char *form)
         if (!parse(&options[i], fields[i].value, &next[i])) return V5_INVALID;
         fields[i].key = options[i].key;
     }
-    const v5_profile *p = &v5_modes[next[SENSOR]];
     int fps = next[SENSOR_RATE];
-    if (!v5_valid_rate(p, fps) || next[FPS] > fps || !v5_fits(p, next[WIDTH], next[HEIGHT]) ||
+    const v5_profile *p = v5_readout(next[SENSOR], fps);
+    if (!p || next[FPS] > fps || !v5_fits(p, next[WIDTH], next[HEIGHT]) ||
         (next[MJPEG] && (next[MFPS] > fps || !v5_fits(p, next[MW], next[MH]))) ||
         (next[JPEG] && !v5_fits(p, next[JW], next[JH])) ||
         (app_config.http_post_enable && !v5_fits(p, app_config.http_post_width, app_config.http_post_height)) ||

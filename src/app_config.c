@@ -343,7 +343,7 @@ enum ConfigError app_config_parse(void) {
         err = parse_param_value_n(&ini, "system", "sensor_mode",
             app_config.sensor_mode, sizeof(app_config.sensor_mode));
         if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) goto RET_ERR;
-        err = parse_int(&ini, "system", "sensor_fps", 1, 30, &app_config.sensor_fps);
+        err = parse_int(&ini, "system", "sensor_fps", 1, 60, &app_config.sensor_fps);
         if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) goto RET_ERR;
     }
 #endif

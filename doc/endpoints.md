@@ -64,7 +64,9 @@ stream reported by `/api/mp4`, `/api/jpeg` and `/api/mjpeg`.
 
 The profile reports `active_sensor_mode` and `sensor_fps` for the running
 pipeline. The saved pair is `sensor_mode` (linear, bin, crop, hdr12, hdr16
-or dol2) and `sensor_rate` (1–30 fps, fixed at 30 for dol2). Older clients
+or dol2) and `sensor_rate` (1–60 fps for bin and crop, 1–30 for linear and
+Clear HDR, fixed at 30 for dol2). The main stream's `fps` must not exceed
+`sensor_rate`. MJPEG `mfps` remains capped at 30. Older clients
 may omit both fields to preserve the saved pair. Send both to change it.
 During restart, retry GET after HTTP 503 until the sensor is ready.
 
