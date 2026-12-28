@@ -57,10 +57,16 @@ stream reported by `/api/mp4`, `/api/jpeg` and `/api/mjpeg`.
 
 | Path | POST fields |
 |---|---|
-| `/api/profile` | `action=save`, `codec`, `profile`, `mode`, `width`, `height`, `fps`, `snapshot`, `jw`, `jh`, `jq`, `preview`, `mw`, `mh`, `mfps`, `mmode`, `mrate`, `mq`, `audio`, `rate`, `gain`, `bitrate` |
+| `/api/profile` | `action=save`, `sensor_mode`, `sensor_rate`, `codec`, `profile`, `mode`, `width`, `height`, `fps`, `snapshot`, `jw`, `jh`, `jq`, `preview`, `mw`, `mh`, `mfps`, `mmode`, `mrate`, `mq`, `audio`, `rate`, `gain`, `bitrate` |
 | `/api/services` | `action=save`, `rtsp`, `port`, `audio_codec`, `onvif`, `mdns`, `rtsp_user`, `rtsp_pass`, `onvif_user`, `onvif_pass` |
 | `/api/restart` | `action=restart` reloads the process outside a recording session and disconnects all viewers |
 | `/api/time` | `action=apply&ts=...` sets Unix seconds, or `action=save&fmt=...` applies and persists a URL-encoded strftime format |
+
+The profile reports `active_sensor_mode` and `sensor_fps` for the running
+pipeline. The saved pair is `sensor_mode` (linear, bin, crop, hdr12, hdr16
+or dol2) and `sensor_rate` (1–30 fps, fixed at 30 for dol2). Older clients
+may omit both fields to preserve the saved pair. Send both to change it.
+During restart, retry GET after HTTP 503 until the sensor is ready.
 
 Send complete forms. The j and m prefixes select JPEG and MJPEG dimensions
 and quality. `preview` enables MJPEG, `mrate` is its bitrate, and the final

@@ -83,6 +83,10 @@ int app_config_save(void) {
 
     fprintf(file, "system:\n");
     fprintf(file, "  sensor_config: %s\n", app_config.sensor_config);
+#ifdef DIVINUS_HISI_V5
+    if (*app_config.sensor_mode) fprintf(file, "  sensor_mode: %s\n", app_config.sensor_mode);
+    if (app_config.sensor_fps) fprintf(file, "  sensor_fps: %d\n", app_config.sensor_fps);
+#endif
     fprintf(file, "  web_port: %d\n", app_config.web_port);
     if (!EMPTY(*app_config.web_whitelist)) {
         fprintf(file, "  web_whitelist:\n");
@@ -271,6 +275,10 @@ enum ConfigError app_config_parse(void) {
     *app_config.stream_dests[0] = '\0';
 
     app_config.sensor_config[0] = 0;
+#ifdef DIVINUS_HISI_V5
+    app_config.sensor_mode[0] = 0;
+    app_config.sensor_fps = 0;
+#endif
     app_config.audio_enable = false;
     app_config.audio_bitrate = 128;
     app_config.audio_gain = 0;
@@ -330,6 +338,15 @@ enum ConfigError app_config_parse(void) {
              plat == HAL_PLATFORM_V5))
             goto RET_ERR;
     }
+#ifdef DIVINUS_HISI_V5
+    if (plat == HAL_PLATFORM_V5) {
+        err = parse_param_value_n(&ini, "system", "sensor_mode",
+            app_config.sensor_mode, sizeof(app_config.sensor_mode));
+        if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) goto RET_ERR;
+        err = parse_int(&ini, "system", "sensor_fps", 1, 30, &app_config.sensor_fps);
+        if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) goto RET_ERR;
+    }
+#endif
     int port;
     unsigned count;
     err = parse_int(&ini, "system", "web_port", 0, USHRT_MAX, &port);

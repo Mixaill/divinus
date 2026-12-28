@@ -2,6 +2,7 @@
  * Return the video buffer before compression or socket I/O. */
 #ifdef DIVINUS_HISI_V5
 #include "v5_snapshot.h"
+#include "v5_hal.h"
 #include "ss_mpi_sys_mem.h"
 #include "ss_mpi_vpss.h"
 #include <jpeglib.h>
@@ -27,7 +28,7 @@ static int copy_plane(const ot_video_frame *f, int plane, unsigned width,
 int v5_copy_yuv(int chn, unsigned char *nv21, unsigned width, unsigned height)
 {
     ot_video_frame_info frame = {0};
-    int rc = ss_mpi_vpss_get_chn_frame(0, chn, &frame, 1000);
+    int rc = ss_mpi_vpss_get_chn_frame(0, chn, &frame, v5_sensor_fps() == 1 ? 2000 : 1000);
     if (rc) {
         HAL_DANGER("v5", "VPSS frame timed out (%#x)\n", (unsigned)rc);
     } else {

@@ -11,7 +11,7 @@
 #include <pthread.h>
 #include <poll.h>
 #include <sys/ioctl.h>
-#include "v5_raw.h"
+#include "v5_sensor.h"
 #include "v5_rate.h"
 #include "v5_settings.h"
 #include "v5_snapshot.h"
@@ -29,7 +29,7 @@
 #include "ss_mpi_vi.h"
 #include "ss_mpi_vpss.h"
 
-enum { WIDTH = 3840, HEIGHT = 2160, OB_LINES = 20, MAX_PACKS = 64 };
+enum { MAX_WIDTH = 3840, MAX_HEIGHT = 2160, MAX_PACKS = 64 };
 #define YUV OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420
 
 /* The two links use channel 0 of group 0. */
@@ -43,11 +43,19 @@ static pthread_mutex_t encoder_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Clear HDR is combined in the sensor. DOL2 uses two RAW12 VCs.
  * Use the ordinary sensor objects: Divinus owns PHY programming. */
-static const v5_profile profiles[] = {
-    { "g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0 },
-    { "g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0 },
-    { "g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1 },
-    { "g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0 },
+const char *const v5_mode_names[V5_MODE_COUNT] = {
+    [V5_LINEAR] = "linear", [V5_CROP] = "crop", [V5_BIN] = "bin",
+    [V5_HDR12] = "hdr12", [V5_HDR16] = "hdr16", [V5_DOL2] = "dol2"
+};
+
+/* RX0 must skip 20 optical black lines, halved by 2x2 binning. */
+const v5_profile v5_modes[V5_MODE_COUNT] = {
+    [V5_LINEAR] = {"g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
+    [V5_CROP]   = {"g_sns_imx585_crop_obj",  12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20},
+    [V5_BIN]    = {"g_sns_imx585_bin_obj",   12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10},
+    [V5_HDR12]  = {"g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
+    [V5_HDR16]  = {"g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0, 3840, 2160, 20},
+    [V5_DOL2]   = {"g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1, 3840, 2160, 20},
 };
 
 static struct {
@@ -63,6 +71,14 @@ static struct {
     bool preview, hls;
     pthread_t isp_tid, video_tid, mjpeg_tid, hls_tid;
 } state = { .rx = -1 };
+
+int v5_sensor_mode(void)
+{
+    pthread_mutex_lock(&encoder_lock);
+    int mode = state.ready ? (int)(state.profile - v5_modes) : -1;
+    pthread_mutex_unlock(&encoder_lock);
+    return mode;
+}
 
 unsigned v5_sensor_fps(void)
 {
@@ -96,8 +112,13 @@ static const v5_profile *select_profile(struct IniConfig *ini)
         parse_param_value_n(ini, "mipi", "lane_rate", rate, sizeof(rate)) ||
         parse_param_value_n(ini, "vi_dev", "Mask_0", mask, sizeof(mask)))
         return NULL;
-    for (size_t i = 0; i < sizeof(profiles) / sizeof(*profiles); ++i) {
-        const v5_profile *p = &profiles[i];
+    int width, height, top;
+    if (parse_int(ini, "vi_dev", "DevRect_w", 1, MAX_WIDTH, &width) ||
+        parse_int(ini, "vi_dev", "DevRect_h", 1, MAX_HEIGHT, &height) ||
+        parse_int(ini, "vi_chn", "ImgRect_Y", 0, 20, &top)) return NULL;
+    for (size_t i = 0; i < V5_MODE_COUNT; ++i) {
+        const v5_profile *p = &v5_modes[i];
+        if (width != p->width || height != p->height || top != p->ob_lines) continue;
         char b[16], r[16], m[16];
         snprintf(b, sizeof(b), "%u", p->bits);
         snprintf(r, sizeof(r), "%u", p->rate);
@@ -124,26 +145,23 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         {"isp_image", "Isp_Bayer", "BAYER_RGGB"},
         {"vi_dev", "Mask_num", "2"},
         {"vi_dev", "Mask_1", "0x0"},
-        {"vi_dev", "DevRect_w", "3840"},
-        {"vi_dev", "DevRect_h", "2160"},
         {"vi_chn", "ImgRect_X", "0"},
-        {"vi_chn", "ImgRect_Y", "20"},
     };
     if (!cfg->mp4_enable || cfg->mp4_mode >= HAL_VIDMODE_END || cfg->mp4_profile > 2 ||
-        cfg->mp4_width < WIDTH / 15 || cfg->mp4_width > WIDTH ||
-        cfg->mp4_height < HEIGHT / 15 || cfg->mp4_height > HEIGHT ||
+        cfg->mp4_width < MAX_WIDTH / 15 || cfg->mp4_width > MAX_WIDTH ||
+        cfg->mp4_height < MAX_HEIGHT / 15 || cfg->mp4_height > MAX_HEIGHT ||
         ((cfg->mp4_width | cfg->mp4_height) & 1) ||
         (!cfg->mp4_fps || cfg->mp4_fps > 30) ||
         !cfg->mp4_gop || cfg->mp4_gop > 65536 || cfg->mp4_bitrate > 100000 ||
         (cfg->audio_enable && cfg->audio_srate != 8000 && cfg->audio_srate != 16000 &&
             cfg->audio_srate != 24000 && cfg->audio_srate != 32000 && cfg->audio_srate != 48000) ||
-        (cfg->mjpeg_enable && (cfg->mjpeg_width > WIDTH || cfg->mjpeg_height > HEIGHT ||
+        (cfg->mjpeg_enable && (cfg->mjpeg_width > MAX_WIDTH || cfg->mjpeg_height > MAX_HEIGHT ||
             ((cfg->mjpeg_width | cfg->mjpeg_height) & 1) || !cfg->mjpeg_fps ||
             cfg->mjpeg_bitrate > 100000 || cfg->mjpeg_mode > HAL_VIDMODE_QP)) ||
-        (cfg->jpeg_enable && (cfg->jpeg_width > WIDTH || cfg->jpeg_height > HEIGHT)) ||
+        (cfg->jpeg_enable && (cfg->jpeg_width > MAX_WIDTH || cfg->jpeg_height > MAX_HEIGHT)) ||
         (cfg->http_post_enable && (!cfg->jpeg_enable || !*cfg->http_post_host ||
-            cfg->http_post_url[0] != '/' || cfg->http_post_width > WIDTH ||
-            cfg->http_post_height > HEIGHT)) ||
+            cfg->http_post_url[0] != '/' || cfg->http_post_width > MAX_WIDTH ||
+            cfg->http_post_height > MAX_HEIGHT)) ||
         (cfg->night_mode_enable && (cfg->ir_cut_pin1 != 73 || cfg->ir_cut_pin2 != 72 ||
             cfg->ir_led_pin != 999 || cfg->ir_sensor_pin != 999 || cfg->adc_device[0])) ||
         (cfg->record_enable && cfg->record_path[0] != '/') ||
@@ -170,12 +188,25 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         rc = -1;
     }
     int fps;
-    if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 25, 30, &fps) ||
-                (fps != 30 && (fps != 25 || (*profile)->dol2)) || cfg->mp4_fps > (unsigned)fps ||
-                (cfg->mjpeg_enable && cfg->mjpeg_fps > (unsigned)fps))) {
-        HAL_DANGER("v5", "Unsupported sensor or output frame rate\n");
-        rc = -1;
+    if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 1, 30, &fps) ||
+                !v5_valid_rate(*profile, fps))) rc = -1;
+    /* The board INI remains the fallback. Switch the entire readout tuple
+     * together so no lens window can inherit another mode's RX or WDR. */
+    if (!rc && *cfg->sensor_mode) {
+        unsigned i = 0;
+        while (i < V5_MODE_COUNT && strcmp(cfg->sensor_mode, v5_mode_names[i])) ++i;
+        if (i == V5_MODE_COUNT) rc = -1;
+        else *profile = &v5_modes[i];
     }
+    if (cfg->sensor_fps) fps = cfg->sensor_fps;
+    if (!rc && (!v5_valid_rate(*profile, fps) ||
+                !v5_fits(*profile, cfg->mp4_width, cfg->mp4_height) || cfg->mp4_fps > fps ||
+                (cfg->mjpeg_enable && (!v5_fits(*profile, cfg->mjpeg_width, cfg->mjpeg_height) ||
+                                       cfg->mjpeg_fps > fps)) ||
+                (cfg->jpeg_enable && !v5_fits(*profile, cfg->jpeg_width, cfg->jpeg_height)) ||
+                (cfg->http_post_enable && !v5_fits(*profile, cfg->http_post_width, cfg->http_post_height))))
+        rc = -1;
+    if (rc) HAL_DANGER("v5", "Invalid sensor mode, rate, INI or output geometry\n");
     if (!rc) *input_fps = fps;
     free(ini.str);
     return rc;
@@ -197,24 +228,25 @@ int v5_raw_open(const char *path)
 void v5_raw_capture(void)
 {
     if (raw_dir >= 0 && state.streaming &&
-        v5_raw_save(raw_dir, state.profile, WIDTH, HEIGHT))
+        v5_raw_save(raw_dir, state.profile, state.profile->width, state.profile->height))
         HAL_DANGER("v5", "RAW capture failed\n");
 }
 
 static int system_init(void)
 {
-    /* Online VI feeds VPSS directly. Keep four uncompressed NV21 buffers. */
+    /* VPSS aligns the 1080-line NV21 allocation to 1088 rows. */
+    const unsigned aligned_height = (state.profile->height + 15) & ~15U;
     ot_vb_cfg pools = { .max_pool_cnt = 1, .common_pool = {
-        { .blk_size = WIDTH * HEIGHT * 3 / 2, .blk_cnt = 4 }
+        { .blk_size = state.profile->width * aligned_height * 3 / 2, .blk_cnt = 4 }
     }};
     /* When dump is enabled the capture channel needs its own Bayer buffers.
      * Reserve enough space for full-width 16-bit samples with 32-byte alignment. */
     if (raw_dir >= 0) {
         pools.max_pool_cnt = 2;
-        pools.common_pool[1].blk_size = WIDTH * HEIGHT * 2;
+        pools.common_pool[1].blk_size = state.profile->width * state.profile->height * 2;
         pools.common_pool[1].blk_cnt = state.profile->dol2 ? 6 : 4;
     }
-    if (app_config.mp4_width != WIDTH || app_config.mp4_height != HEIGHT) {
+    if (app_config.mp4_width != state.profile->width || app_config.mp4_height != state.profile->height) {
         /* Retain the sensor-sized pool for on-demand JPEG capture. */
         unsigned i = pools.max_pool_cnt++;
         pools.common_pool[i].blk_size = ((app_config.mp4_width + 63) & ~63U) *
@@ -252,7 +284,7 @@ static int receiver_init(void)
         PHY_SPEED_GT1500M_BITPERSEC : PHY_SPEED_LE1500M_BITPERSEC };
     combo_dev_attr_t attr = {
         .input_mode = INPUT_MODE_MIPI, .data_rate = MIPI_DATA_RATE_X1,
-        .img_rect = {0, OB_LINES, WIDTH, HEIGHT},
+        .img_rect = {0, state.profile->ob_lines, state.profile->width, state.profile->height},
         .mipi_attr = { .input_data_type = bits == 16 ? DATA_TYPE_RAW_16BIT : DATA_TYPE_RAW_12BIT,
             .wdr_mode = state.profile->dol2 ? OT_MIPI_WDR_MODE_VC : OT_MIPI_WDR_MODE_NONE,
             .lane_id = {0, 1, 2, 3, -1, -1, -1, -1} }
@@ -283,16 +315,16 @@ static int input_init(void)
         .intf_mode = OT_VI_INTF_MODE_MIPI, .work_mode = OT_VI_WORK_MODE_MULTIPLEX_1,
         .component_mask = {vi_mask(state.profile), 0}, .scan_mode = OT_VI_SCAN_PROGRESSIVE,
         .ad_chn_id = {-1, -1, -1, -1}, .data_seq = OT_VI_DATA_SEQ_YVYU,
-        .data_type = OT_VI_DATA_TYPE_RAW, .in_size = {WIDTH, HEIGHT}
+        .data_type = OT_VI_DATA_TYPE_RAW, .in_size = {state.profile->width, state.profile->height}
     };
     const int count = state.profile->dol2 ? 2 : 1;
     ot_vi_wdr_fusion_grp_attr fusion = {
         .wdr_mode = state.profile->dol2 ? OT_WDR_MODE_2To1_LINE : OT_WDR_MODE_NONE,
-        .cache_line = HEIGHT, .pipe_id = {0, state.profile->dol2 ? 1 : 0} };
-    ot_vi_pipe_attr pipe = { .size = {WIDTH, HEIGHT},
+        .cache_line = state.profile->height, .pipe_id = {0, state.profile->dol2 ? 1 : 0} };
+    ot_vi_pipe_attr pipe = { .size = {state.profile->width, state.profile->height},
         .pixel_format = state.profile->format, .isp_bypass = TD_FALSE,
         .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
-    ot_vi_chn_attr ch = { .size = {WIDTH, HEIGHT}, .pixel_format = YUV,
+    ot_vi_chn_attr ch = { .size = {state.profile->width, state.profile->height}, .pixel_format = YUV,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
     TRY(ss_mpi_vi_set_dev_attr(0, &dev));
@@ -309,7 +341,7 @@ static int input_init(void)
         ot_vi_pipe_attr actual;
         TRY(ss_mpi_vi_get_pipe_attr(i, &actual));
         if (actual.pixel_format != pipe.pixel_format || actual.compress_mode != pipe.compress_mode ||
-            actual.isp_bypass || actual.size.width != WIDTH || actual.size.height != HEIGHT)
+            actual.isp_bypass || actual.size.width != state.profile->width || actual.size.height != state.profile->height)
             HAL_ERROR("v5", "VI pipe %d disagrees with sensor profile\n", i);
         TRY(ss_mpi_vi_start_pipe(i));
         state.running[i] = true;
@@ -374,10 +406,10 @@ static int launch(pthread_t *tid, size_t stack, void *(*run)(void *))
 static int isp_init(const struct AppConfig *cfg)
 {
     ot_isp_pub_attr attr = {
-        .wnd_rect = {0, 0, WIDTH, HEIGHT}, .sns_size = {WIDTH, HEIGHT},
+        .wnd_rect = {0, 0, state.profile->width, state.profile->height}, .sns_size = {state.profile->width, state.profile->height},
         .frame_rate = state.input_fps, .bayer_format = OT_ISP_BAYER_RGGB,
         .wdr_mode = state.profile->dol2 ? OT_WDR_MODE_2To1_LINE : OT_WDR_MODE_NONE,
-        .mipi_crop_attr = { .mipi_crop_offset = {0, 0, WIDTH, HEIGHT + OB_LINES} }
+        .mipi_crop_attr = { .mipi_crop_offset = {0, 0, state.profile->width, state.profile->height + state.profile->ob_lines} }
     };
     ot_isp_sns_commbus bus = { .i2c_dev = 3 };
     TRY(state.sns->pfn_set_bus_info(0, bus));
@@ -415,7 +447,7 @@ static int isp_init(const struct AppConfig *cfg)
 
 static int output_init(const struct AppConfig *cfg)
 {
-    ot_vpss_grp_attr grp = { .max_width = WIDTH, .max_height = HEIGHT,
+    ot_vpss_grp_attr grp = { .max_width = state.profile->width, .max_height = state.profile->height,
         .pixel_format = YUV, .dynamic_range = OT_DYNAMIC_RANGE_SDR8,
         .dei_mode = OT_VPSS_DEI_MODE_OFF, .frame_rate = {-1, -1} };
     ot_vpss_chn_attr ch = { .width = cfg->mp4_width, .height = cfg->mp4_height,
@@ -535,14 +567,17 @@ done:
 int v5_video_snapshot_grab(unsigned width, unsigned height, unsigned quality,
                            int gray, hal_jpegdata *jpeg)
 {
-    if (!width || !height || width > WIDTH || height > HEIGHT || !quality || quality > 99)
+    int mode = v5_sensor_mode();
+    if (mode < 0) return -1;
+    const v5_profile *p = &v5_modes[mode];
+    if (!width || !height || !v5_fits(p, width, height) || !quality || quality > 99)
         return -1;
-    unsigned char *nv21 = malloc(WIDTH * HEIGHT * 3 / 2);
+    unsigned char *nv21 = malloc(p->width * p->height * 3 / 2);
     if (!nv21) return -1;
     pthread_mutex_lock(&encoder_lock);
-    int rc = !state.ready || !keepRunning || v5_snapshot_copy(nv21, WIDTH, HEIGHT);
+    int rc = !state.ready || !keepRunning || v5_snapshot_copy(nv21, p->width, p->height);
     pthread_mutex_unlock(&encoder_lock);
-    if (!rc) rc = v5_snapshot_encode(nv21, WIDTH, HEIGHT, width, height, quality, gray, jpeg);
+    if (!rc) rc = v5_snapshot_encode(nv21, p->width, p->height, width, height, quality, gray, jpeg);
     free(nv21);
     if (rc) HAL_DANGER("v5", "JPEG snapshot failed\n");
     return rc;

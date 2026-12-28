@@ -16,6 +16,10 @@
 struct AppConfig {
     // [system]
     char sensor_config[128];
+#ifdef DIVINUS_HISI_V5
+    char sensor_mode[16]; /* Optional override of a validated board INI. */
+    int sensor_fps;
+#endif
     unsigned short web_port;
     char web_whitelist[CONFIG_LIST_CAPACITY + 1][256];
     bool web_enable_auth;

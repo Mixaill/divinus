@@ -807,6 +807,11 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
                         rc == V5_ROLLBACK_ERROR ? "Rollback failed. Check camera state." : "";
     int len = overlay >= 0 ? v5_osd_status(overlay, values, sizeof(values)) :
                               read_status(values, sizeof(values));
+    /* HTTP starts before the sensor during a profile restart. */
+    if (read_status == v5_profile_status && len < 0) {
+        send_http_error(req->clntFd, 503);
+        return;
+    }
     if (len < 0 || (size_t)len >= sizeof(values)) {
         send_http_error(req->clntFd, 500);
         return;

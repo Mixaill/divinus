@@ -3,6 +3,7 @@
 #ifdef DIVINUS_HISI_V5
 #include "../macros.h"
 #include "v5_raw.h"
+#include "v5_hal.h"
 #include "ss_mpi_sys_mem.h"
 #include "ss_mpi_vi.h"
 #include <fcntl.h>
@@ -49,7 +50,9 @@ static int acquire(const v5_profile *profile, unsigned width, unsigned height,
     for (int attempt = 0; ; ++attempt) {
         for (int i = 0; i < count; ++i) {
             if (held[i]) continue;
-            rc = ss_mpi_vi_get_pipe_frame(i, &info[i], 1500);
+            /* Arming can miss the current frame. Allow two frame periods
+             * and scheduling margin at the slowest selectable rate. */
+            rc = ss_mpi_vi_get_pipe_frame(i, &info[i], v5_sensor_fps() == 1 ? 3000 : 1500);
             if (rc) goto done;
             held[i] = 1;
         }

@@ -108,6 +108,16 @@
 		.video-settings #osd .cont > .actions, .video-settings #network .cont > .row,
 		.video-settings #network .cont > .actions, .video-settings #system .cont > .row { display: none; }
 		.video-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22em), 1fr)); gap: 1em; }
+		#sensor-controls { margin: 0 0 1em; }
+		#sensor-controls label { display: flex; flex-direction: column; align-items: stretch; gap: .4em; }
+		#sensor-controls .video-grid { grid-template-columns: minmax(0, 2fr) minmax(7em, 1fr); }
+		#sensor-note { margin: .7em 0 0; color: #475569; }
+		#active-sensor { display: block; font-size: .9em; font-weight: normal; margin-top: .35em; }
+		#profile-restart[hidden] { display: none; }
+		@media (max-width: 600px) {
+			#sensor-controls .video-grid { grid-template-columns: 1fr; }
+			#profile-form .actions { flex-wrap: wrap; }
+		}
 		#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
 		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
 		.video-grid fieldset { margin: 0; min-width: 0; }
@@ -792,6 +802,43 @@
 			document.querySelectorAll('#profile-form [name]').forEach(function(input) {
 				fields[input.name] = input;
 			});
+			var sensor = fields.sensor_mode, rate = fields.sensor_rate;
+			var active = document.getElementById('active-sensor');
+			var note = document.getElementById('sensor-note');
+			var previousMode, previousRate;
+			function isHD(mode) { return mode == 'crop' || mode == 'bin'; }
+			function updateSensor(mode, fps, changed) {
+				var hd = isHD(mode), fixed = mode == 'dol2';
+				var w = hd ? 1920 : 3840, h = hd ? 1080 : 2160;
+				if (fixed) fps = 30;
+				rate.options.length = 0;
+				for (var i = 30; i >= (fixed ? 30 : 1); --i)
+					rate.add(new Option(i + ' fps', i));
+				rate.value = fps;
+				rate.disabled = fixed;
+				[['width','height'], ['jw','jh'], ['mw','mh']].forEach(function(pair) {
+					var x = fields[pair[0]], y = fields[pair[1]];
+					x.max = w;
+					y.max = h;
+					var full = +x.value == (isHD(previousMode) ? 1920 : 3840) &&
+						+y.value == (isHD(previousMode) ? 1080 : 2160);
+					if (changed && (full || +x.value > w || +y.value > h)) {
+						x.value = w;
+						y.value = h;
+					}
+				});
+				fields.fps.max = fields.mfps.max = fps;
+				if (changed) {
+					if (+fields.fps.value == previousRate || +fields.fps.value > fps) fields.fps.value = fps;
+					if (+fields.mfps.value > fps) fields.mfps.value = fps;
+				}
+				note.textContent = sensor.querySelector('option[value="' + mode + '"]').dataset.hint;
+				previousMode = mode;
+				previousRate = +fps;
+			}
+			sensor.onchange = rate.onchange = function() {
+				updateSensor(sensor.value, +rate.value, true);
+			};
 			function bitrates(rate, current) {
 				var rates = rate >= 32000 ? [32,40,48,56,64,80,96,112,128,160,192,224,256,320] :
 					rate >= 16000 ? [32,40,48,56,64,80,96,112,128,144,160] : [32,40,48,56,64];
@@ -804,19 +851,24 @@
 				if (!data.sensor_fps) return;
 				bitrates(+data.rate, data.bitrate);
 				document.getElementById('profile-panel').hidden = false;
-				fields.fps.max = fields.mfps.max = data.sensor_fps;
+				updateSensor(data.sensor_mode, data.sensor_rate, false);
+				var current = sensor.querySelector('option[value="' + data.active_sensor_mode + '"]');
+				active.textContent = 'Active · ' + current.textContent + ' · ' + data.sensor_fps + ' fps';
+				document.getElementById('profile-restart').hidden = !data.writable || !data.pending;
 				fields.audio.disabled = !data.audio_available;
 				document.getElementById('audio-unavailable').hidden = data.audio_available;
 				document.getElementById('restart-panel').hidden = !data.writable;
 			});
-			document.getElementById('restart-button').onclick = function() {
+			var restart = document.getElementById('restart-button');
+			var profileRestart = document.getElementById('profile-restart');
+			restart.onclick = profileRestart.onclick = function() {
 				if (!confirm('Restart Divinus and disconnect all viewers?')) return;
-				var button = this, message = document.getElementById('restart-message');
-				button.disabled = true;
+				var message = document.getElementById(this == restart ? 'restart-message' : 'profile-message');
+				restart.disabled = profileRestart.disabled = true;
 				message.textContent = 'Restarting…';
 				function failure() {
 					message.textContent = 'Could not confirm restart. Check the camera and recording status.';
-					button.disabled = false;
+					restart.disabled = profileRestart.disabled = false;
 				}
 				var req = new XMLHttpRequest();
 				req.open('POST', '/api/restart');
@@ -1011,7 +1063,8 @@
 							'Save keeps settings through a Divinus restart. Rebooting the camera clears them.' :
 							'Save writes these settings to the camera configuration.';
 						if (!ready) inform('Read only. HTTP authentication is required.', true);
-						else if (data.pending) inform('Saved for next start. Restart Divinus under System.');
+						else if (data.pending) inform(id == 'profile' ? 'Saved for next start. Restart Divinus to apply.' :
+							'Saved for next start. Restart Divinus under System.');
 						else if (!data.saved) inform('Applied temporarily. Save to keep these settings.');
 						else if (action == 'save') inform(data.volatile ? 'Saved in RAM.' : 'Settings saved.');
 						else inform('Current settings match the saved configuration.');
@@ -1022,7 +1075,10 @@
 				else req.send(action ? payload : null);
 			}
 
-			form.oninput = function() { inform('Unsaved changes.'); };
+			form.oninput = function() {
+				if (id == 'profile') document.getElementById('profile-restart').hidden = true;
+				inform('Unsaved changes.');
+			};
 			form.onsubmit = function(e) { e.preventDefault(); send('save'); };
 			var apply = document.getElementById(id + '-apply');
 			if (apply) apply.onclick = function() { send('apply'); };
@@ -1148,9 +1204,24 @@
 				</div>
 			</form>
 			<details id="profile-panel" hidden>
-				<summary>Stream settings for the next start</summary>
+				<summary>Sensor and stream settings<span id="active-sensor"></span></summary>
 				<form id="profile-form">
-					<p>Save here, then restart Divinus under <a href="#system">System</a>. Restarting disconnects viewers.</p>
+					<p>Save the profile, then restart Divinus here or under <a href="#system">System</a>. Restarting disconnects viewers.</p>
+					<fieldset id="sensor-controls" disabled>
+						<legend>Sony IMX585</legend>
+						<div class="video-grid">
+							<label>Sensor mode<select name="sensor_mode" aria-describedby="sensor-note">
+								<option value="linear" data-hint="Full field of view, 3840 × 2160 RAW12.">4K · Linear</option>
+								<option value="bin" data-hint="Combines each 2 × 2 group of pixels and keeps the full field of view.">1080p · 2×2 binning</option>
+								<option value="crop" data-hint="Reads the central 1920 × 1080 pixels at 1:1 with a narrower field of view.">1080p · 1:1 crop</option>
+								<option value="hdr12" data-hint="Combines both gains in the sensor and compresses the result to RAW12.">4K · Clear HDR 12-bit</option>
+								<option value="hdr16" data-hint="Combines both gains in the sensor with uncompressed RAW16 output.">4K · Clear HDR 16-bit</option>
+								<option value="dol2" data-hint="The ISP merges two exposures. This experimental mode runs at 30 fps.">4K · DOL2 HDR</option>
+							</select></label>
+							<label>Sensor frame rate<select name="sensor_rate"></select></label>
+						</div>
+						<p id="sensor-note" aria-live="polite"></p>
+					</fieldset>
 					<div class="video-grid">
 						<fieldset disabled>
 							<legend>Main stream</legend>
@@ -1191,6 +1262,7 @@
 					<div class="actions">
 						<span id="profile-message" role="status"></span>
 						<button type="submit" class="btn primary" disabled>Save profile</button>
+						<button type="button" class="btn" id="profile-restart" hidden>Restart Divinus</button>
 					</div>
 				</form>
 			</details>

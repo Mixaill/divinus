@@ -3,6 +3,7 @@
 #include "v5_hal.h"
 #include "../../lib/shine/layer3.h"
 #include "v5_profile.h"
+#include "v5_sensor.h"
 #include "v5_services.h"
 
 /* Configuration for the next process. Never change the live dimensions,
@@ -11,7 +12,8 @@ enum {
     CODEC, PROFILE, MODE, WIDTH, HEIGHT, FPS,
     JPEG, JW, JH, JQ,
     MJPEG, MW, MH, MFPS, MMODE, MRATE, MQ,
-    AUDIO, RATE, GAIN, BITRATE, COUNT
+    AUDIO, RATE, GAIN, BITRATE,
+    SENSOR, SENSOR_RATE, COUNT
 };
 struct option {
     const char *section, *name, *key;
@@ -43,7 +45,9 @@ static const struct option options[] = {
     {"audio","audio","enable",0,1,boolean},
     {"audio","rate","srate",8000,48000,NULL},
     {"audio","gain","gain",-60,30,NULL},
-    {"audio","bitrate","bitrate",32,320,NULL}
+    {"audio","bitrate","bitrate",32,320,NULL},
+    {"system","sensor_mode","sensor_mode",0,V5_MODE_COUNT-1,v5_mode_names},
+    {"system","sensor_rate","sensor_fps",1,30,NULL}
 };
 _Static_assert(sizeof(options) / sizeof(*options) == COUNT, "incomplete startup form");
 static int active[COUNT], saved[COUNT];
@@ -68,16 +72,20 @@ static bool parse(const struct option *o, const char *value, int *out)
     return *out >= o->min && *out <= o->max;
 }
 
-static void init(void)
+static bool init(void)
 {
-    if (initialized) return;
+    if (initialized) return true;
+    int mode = v5_sensor_mode();
+    if (mode < 0) return false;
+    const v5_profile *p = &v5_modes[mode];
     const struct AppConfig *c = &app_config;
     int values[] = {
         c->mp4_codecH265, c->mp4_profile, c->mp4_mode, c->mp4_width, c->mp4_height, c->mp4_fps,
-        c->jpeg_enable, c->jpeg_width ?: 3840, c->jpeg_height ?: 2160, c->jpeg_qfactor ?: 90,
+        c->jpeg_enable, c->jpeg_width ?: p->width, c->jpeg_height ?: p->height, c->jpeg_qfactor ?: 90,
         c->mjpeg_enable, c->mjpeg_width, c->mjpeg_height, c->mjpeg_fps, c->mjpeg_mode,
         c->mjpeg_bitrate, c->mjpeg_qfactor,
-        c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_srate ? c->audio_bitrate : 32
+        c->audio_enable, c->audio_srate ?: 8000, c->audio_gain, c->audio_srate ? c->audio_bitrate : 32,
+        mode, v5_sensor_fps()
     };
     _Static_assert(sizeof(values) == sizeof(saved), "startup values");
     /* app_config_parse skips the details of disabled outputs. Read their
@@ -87,7 +95,7 @@ static void init(void)
         struct IniConfig ini = {0};
         if (open_config(&ini, &f)) {
             if (!find_sections(&ini)) {
-                for (unsigned i = JW; i < COUNT; ++i) {
+                for (unsigned i = JW; i < SENSOR; ++i) {
                     if (i == MJPEG || i == AUDIO ||
                         values[i < MJPEG ? JPEG : i < AUDIO ? MJPEG : AUDIO]) continue;
                     char buf[32];
@@ -105,11 +113,12 @@ static void init(void)
     memcpy(active, values, sizeof(active));
     memcpy(saved, values, sizeof(saved));
     initialized = true;
+    return true;
 }
 
 bool v5_jpeg_configured(void)
 {
-    init();
+    if (!init()) return false;
     return saved[JPEG];
 }
 
@@ -121,7 +130,7 @@ static bool audio_available(void)
 
 int v5_profile_status(char *out, size_t size)
 {
-    init();
+    if (!init()) return -1;
     size_t used = 0;
     for (unsigned i = 0; i < COUNT; ++i) {
         const struct option *o = &options[i];
@@ -132,27 +141,35 @@ int v5_profile_status(char *out, size_t size)
         used += n;
     }
     int n = snprintf(out + used, size - used,
-        "\"saved\":true,\"pending\":%s,\"sensor_fps\":%u,\"audio_available\":%s",
+        "\"saved\":true,\"pending\":%s,\"sensor_fps\":%u,\"active_sensor_mode\":\"%s\",\"audio_available\":%s",
         memcmp(active, saved, sizeof(active)) ? "true" : "false", v5_sensor_fps(),
-        audio_available() ? "true" : "false");
+        v5_mode_names[active[SENSOR]], audio_available() ? "true" : "false");
     return n < 0 ? -1 : (int)used + n;
 }
 
 enum v5_result v5_profile_write(char *form)
 {
-    init();
+    if (!init()) return V5_INVALID;
+    /* An older UI can still save the existing stream fields. Never take
+     * half a sensor selection or change a pending mode through that UI. */
+    unsigned count = strstr(form, "sensor_mode=") || strstr(form, "sensor_rate=") ? COUNT : SENSOR;
     struct v5_field fields[COUNT];
     int next[COUNT];
+    memcpy(next, saved, sizeof(next));
     bool save = false;
-    for (unsigned i = 0; i < COUNT; ++i)
+    for (unsigned i = 0; i < count; ++i)
         fields[i] = (struct v5_field){options[i].section, options[i].name, NULL};
-    if (!v5_parse_form(form, fields, COUNT, &save) || !save) return V5_INVALID;
-    for (unsigned i = 0; i < COUNT; ++i) {
+    if (!v5_parse_form(form, fields, count, &save) || !save) return V5_INVALID;
+    for (unsigned i = 0; i < count; ++i) {
         if (!parse(&options[i], fields[i].value, &next[i])) return V5_INVALID;
         fields[i].key = options[i].key;
     }
-    int fps = v5_sensor_fps();
-    if (next[FPS] > fps || (next[MJPEG] && next[MFPS] > fps) ||
+    const v5_profile *p = &v5_modes[next[SENSOR]];
+    int fps = next[SENSOR_RATE];
+    if (!v5_valid_rate(p, fps) || next[FPS] > fps || !v5_fits(p, next[WIDTH], next[HEIGHT]) ||
+        (next[MJPEG] && (next[MFPS] > fps || !v5_fits(p, next[MW], next[MH]))) ||
+        (next[JPEG] && !v5_fits(p, next[JW], next[JH])) ||
+        (app_config.http_post_enable && !v5_fits(p, app_config.http_post_width, app_config.http_post_height)) ||
         ((next[WIDTH] | next[HEIGHT] | next[MW] | next[MH]) & 1) ||
         (!next[JPEG] && (app_config.http_post_enable || v5_onvif_configured())) ||
         (next[AUDIO] && !audio_available()) ||
@@ -160,7 +177,7 @@ enum v5_result v5_profile_write(char *form)
         (next[RATE] != 8000 && next[RATE] != 16000 && next[RATE] != 24000 &&
          next[RATE] != 32000 && next[RATE] != 48000)) return V5_INVALID;
 
-    enum v5_result rc = v5_save_options(fields, COUNT);
+    enum v5_result rc = v5_save_options(fields, count);
     if (rc == V5_OK) memcpy(saved, next, sizeof(saved));
     return rc;
 }
