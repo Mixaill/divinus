@@ -1,4 +1,4 @@
-/* One bounded VI pipe snapshot. The application thread owns capture and
+/* One bounded VI snapshot (one frame or a DOL2 pair). The application thread owns capture and
  * shutdown. The ISP and encoder threads stay live during the snapshot. */
 #ifdef DIVINUS_HISI_V5
 #include "../macros.h"
@@ -29,30 +29,62 @@ static int copy_plane(const ot_video_frame *f, const v5_profile *profile,
     return rc;
 }
 
-/* Return the buffer and restore dump settings before doing any file I/O. */
+/* Arm both pipes before waiting for a frame. A dump request can arrive
+ * across a frame boundary, so catch up the older pipe a bounded number
+ * of times. Never publish two unrelated exposures as a pair. */
 static int acquire(const v5_profile *profile, unsigned width, unsigned height,
                    unsigned row, unsigned char *data, ot_video_frame_info *info)
 {
-    ot_vi_frame_dump_attr saved;
+    const int count = profile->dol2 ? 2 : 1;
     const ot_vi_frame_dump_attr enabled = { .enable = TD_TRUE, .depth = 1 };
-    int rc = ss_mpi_vi_get_pipe_frame_dump_attr(0, &saved);
-    if (rc) HAL_ERROR("v5", "Cannot read RAW dump settings (%#x)\n", (unsigned)rc);
-    rc = ss_mpi_vi_set_pipe_frame_dump_attr(0, &enabled);
-    if (rc) HAL_ERROR("v5", "Cannot enable RAW dump (%#x)\n", (unsigned)rc);
-    rc = ss_mpi_vi_get_pipe_frame(0, info, 1500);
-    if (rc) {
-        HAL_DANGER("v5", "Cannot get RAW frame (%#x)\n", (unsigned)rc);
-    } else {
-        rc = copy_plane(&info->video_frame, profile, width, height, row, data);
-        int release = ss_mpi_vi_release_pipe_frame(0, info);
-        if (release) {
-            HAL_DANGER("v5", "Cannot release RAW frame (%#x)\n", (unsigned)release);
-            rc = release;
-        }
+    ot_vi_frame_dump_attr saved[2];
+    int armed = 0, held[2] = {0}, rc = 0;
+
+    for (int i = 0; i < count; ++i) {
+        rc = ss_mpi_vi_get_pipe_frame_dump_attr(i, &saved[i]);
+        if (!rc) rc = ss_mpi_vi_set_pipe_frame_dump_attr(i, &enabled);
+        if (rc) goto done;
+        ++armed;
     }
-    int restore = ss_mpi_vi_set_pipe_frame_dump_attr(0, &saved);
-    if (restore) HAL_DANGER("v5", "Cannot restore RAW dump settings (%#x)\n", (unsigned)restore);
-    return rc ? rc : restore;
+    for (int attempt = 0; ; ++attempt) {
+        for (int i = 0; i < count; ++i) {
+            if (held[i]) continue;
+            rc = ss_mpi_vi_get_pipe_frame(i, &info[i], 1500);
+            if (rc) goto done;
+            held[i] = 1;
+        }
+        if (count == 1) break;
+        const ot_video_frame *a = &info[0].video_frame, *b = &info[1].video_frame;
+        uint64_t delta = a->pts > b->pts ? a->pts - b->pts : b->pts - a->pts;
+        /* B040 counts delivered buffers separately on each pipe. The
+         * master only starts counting at dump enable, while the other
+         * pipe already feeds WDR. Compare timestamps in microseconds. */
+        if (!a->pts || !b->pts) {
+            rc = -1;
+            goto done;
+        }
+        if (delta <= 3000) break;
+        if (attempt == 2) {
+            HAL_DANGER("v5", "Unmatched RAW frames %u/%u, PTS delta %" PRIu64 " us\n",
+                       a->time_ref, b->time_ref, delta);
+            rc = -1;
+            goto done;
+        }
+        int older = a->pts > b->pts;
+        held[older] = 0;
+        rc = ss_mpi_vi_release_pipe_frame(older, &info[older]);
+        if (rc) goto done;
+    }
+    for (int i = 0; i < count && !rc; ++i)
+        rc = copy_plane(&info[i].video_frame, profile, width, height, row,
+                        data + (size_t)i * row * height);
+done:
+    for (int i = armed - 1; i >= 0; --i) {
+        if (held[i] && ss_mpi_vi_release_pipe_frame(i, &info[i])) rc = -1;
+        if (ss_mpi_vi_set_pipe_frame_dump_attr(i, &saved[i])) rc = -1;
+    }
+    if (rc) HAL_DANGER("v5", "RAW capture or cleanup failed (%#x)\n", (unsigned)rc);
+    return rc;
 }
 
 static int save_file(int dir, const char *name, const void *buf, size_t size)
@@ -79,37 +111,49 @@ int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned hei
     const unsigned row = width * profile->bits / 8;
     if (row > UINT32_MAX / height) return -1;
     const unsigned bytes = row * height;
-    unsigned char *data = malloc(bytes);
+    const unsigned count = profile->dol2 ? 2 : 1;
+    if (bytes > SIZE_MAX / count) return -1;
+    unsigned char *data = malloc((size_t)count * bytes);
     if (!data) HAL_ERROR("v5", "Cannot allocate RAW snapshot\n");
-    ot_video_frame_info info = {0};
-    int rc = acquire(profile, width, height, row, data, &info);
+    ot_video_frame_info info[2] = {0};
+    int rc = acquire(profile, width, height, row, data, info);
     if (rc) {
         free(data);
         return rc;
     }
 
     /* Metadata appears last. Do not follow symlinks or replace earlier captures. */
-    const ot_video_frame *f = &info.video_frame;
-    char stem[80], raw[96], json[96], meta[512];
+    const ot_video_frame *f = &info[0].video_frame;
+    char stem[80], raw[2][96], json[96], meta[768], pipes[192] = "\"pipe\":0";
     snprintf(stem, sizeof(stem), "imx585-%u-%" PRIu64 "-%u", profile->bits,
              (uint64_t)f->pts, f->time_ref);
-    snprintf(raw, sizeof(raw), "%s.raw", stem);
+    if (count == 2) {
+        const ot_video_frame *second = &info[1].video_frame;
+        snprintf(pipes, sizeof(pipes), "\"pipes\":[0,1],\"pipe1_pts\":%" PRIu64
+                 ",\"pipe1_time_ref\":%u,\"pipe1_source_stride\":%u", (uint64_t)second->pts,
+                 second->time_ref, second->stride[0]);
+        for (unsigned i = 0; i < count; ++i)
+            snprintf(raw[i], sizeof(raw[i]), "%s-p%u.raw", stem, i);
+    } else {
+        snprintf(raw[0], sizeof(raw[0]), "%s.raw", stem);
+    }
     snprintf(json, sizeof(json), "%s.json", stem);
     int len = snprintf(meta, sizeof(meta),
-        "{\"sensor\":\"%s\",\"pipe\":0,\"bayer\":\"RGGB\",\"bits\":%u,"
+        "{\"sensor\":\"%s\",%s,\"bayer\":\"RGGB\",\"bits\":%u,"
         "\"packing\":\"%s\",\"width\":%u,\"height\":%u,\"stride\":%u,"
         "\"source_stride\":%u,\"pts\":%" PRIu64 ",\"time_ref\":%u,\"bytes\":%u}\n",
-        profile->object, profile->bits, profile->bits == 16 ? "u16le" : "packed12le",
+        profile->object, pipes, profile->bits, profile->bits == 16 ? "u16le" : "packed12le",
         width, height, row, f->stride[0], (uint64_t)f->pts, f->time_ref, bytes);
-    if (len <= 0 || (size_t)len >= sizeof(meta) || save_file(dir, raw, data, bytes)) {
-        rc = -1;
-    } else if (save_file(dir, json, meta, len)) {
-        unlinkat(dir, raw, 0);
+    unsigned written = 0;
+    while (written < count && !save_file(dir, raw[written], data + (size_t)written * bytes, bytes))
+        ++written;
+    if (written != count || len <= 0 || (size_t)len >= sizeof(meta) || save_file(dir, json, meta, len)) {
+        while (written) unlinkat(dir, raw[--written], 0);
         rc = -1;
     }
     free(data);
     if (rc) HAL_ERROR("v5", "Cannot save RAW snapshot %s\n", stem);
-    HAL_INFO("v5", "RAW saved %s bytes=%u stride=%u\n", raw, bytes, f->stride[0]);
+    HAL_INFO("v5", "RAW saved %s bytes=%u stride=%u\n", raw[0], bytes, f->stride[0]);
     return 0;
 }
 #endif

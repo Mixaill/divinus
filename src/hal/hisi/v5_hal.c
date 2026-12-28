@@ -1,4 +1,4 @@
-/* Hi3519DV500, OT MPP B040. Single IMX585 pipe on SIP-K585K5.
+/* Hi3519DV500, OT MPP B040. IMX585 on SIP-K585K5.
  * Build explicitly with DIVINUS_HISI_V5 and the matching external headers.
  * The board loader owns pinmux, sensor clock selection and cold detection. */
 #ifdef DIVINUS_HISI_V5
@@ -41,12 +41,13 @@ static ot_isp_3a_alg_lib awb = { .lib_name = OT_AWB_LIB_NAME };
 static hal_chnstate channel;
 static pthread_mutex_t encoder_lock = PTHREAD_MUTEX_INITIALIZER;
 
-/* Clear HDR is combined in the sensor. All three profiles use one VC.
+/* Clear HDR is combined in the sensor. DOL2 uses two RAW12 VCs.
  * Use the ordinary sensor objects: Divinus owns PHY programming. */
 static const v5_profile profiles[] = {
-    { "g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP },
-    { "g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP },
-    { "g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP },
+    { "g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0 },
+    { "g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0 },
+    { "g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1 },
+    { "g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0 },
 };
 
 static struct {
@@ -56,7 +57,7 @@ static struct {
     int (*deliver)(char, hal_vidstream *);
     int rx;
     unsigned input_fps;
-    bool vb, sys, mipi_clk, sns_clk, dev, bound, pipe, running, output;
+    bool vb, sys, mipi_clk, sns_clk, dev, bound[2], pipe[2], running[2], output;
     bool callbacks, ae, awb, isp, imaging, group, scaling, scaled;
     bool input_link, encoder, receiving, output_link, streaming, ready;
     bool preview, hls;
@@ -88,8 +89,9 @@ static unsigned int vi_mask(const v5_profile *profile)
 
 static const v5_profile *select_profile(struct IniConfig *ini)
 {
-    char name[64], bits[16], rate[16], mask[32];
+    char name[64], wdr[32], bits[16], rate[16], mask[32];
     if (parse_param_value_n(ini, "sensor", "Sensor_type", name, sizeof(name)) ||
+        parse_param_value_n(ini, "sensor", "Mode", wdr, sizeof(wdr)) ||
         parse_param_value_n(ini, "mode", "raw_bitness", bits, sizeof(bits)) ||
         parse_param_value_n(ini, "mipi", "lane_rate", rate, sizeof(rate)) ||
         parse_param_value_n(ini, "vi_dev", "Mask_0", mask, sizeof(mask)))
@@ -101,7 +103,8 @@ static const v5_profile *select_profile(struct IniConfig *ini)
         snprintf(r, sizeof(r), "%u", p->rate);
         snprintf(m, sizeof(m), "0x%08X", vi_mask(p));
         if (!strcmp(name, p->object) && !strcmp(bits, b) &&
-            !strcmp(rate, r) && !strcasecmp(mask, m)) return p;
+            !strcmp(rate, r) && !strcasecmp(mask, m) &&
+            !strcmp(wdr, p->dol2 ? "WDR_MODE_2To1_LINE" : "WDR_MODE_NONE")) return p;
     }
     return NULL;
 }
@@ -111,7 +114,6 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
     /* A profile selects a known object, never an arbitrary library path. */
     static const char *const fields[][3] = {
         {"sensor", "DllFile", "libsns_imx585.so"},
-        {"sensor", "Mode", "WDR_MODE_NONE"},
         {"sensor", "I2cDev", "3"},
         {"mode", "input_mode", "INPUT_MODE_MIPI"},
         {"mipi", "devno", "0"},
@@ -164,12 +166,12 @@ static int validate(const struct AppConfig *cfg, const v5_profile **profile, uns
         }
     }
     if (!rc && !(*profile = select_profile(&ini))) {
-        HAL_DANGER("v5", "Inconsistent IMX585 object, bit depth, lane rate or VI mask\n");
+        HAL_DANGER("v5", "Inconsistent IMX585 object, WDR, bit depth, lane rate or VI mask\n");
         rc = -1;
     }
     int fps;
     if (!rc && (parse_int(&ini, "isp_image", "Isp_FrameRate", 25, 30, &fps) ||
-                (fps != 25 && fps != 30) || cfg->mp4_fps > (unsigned)fps ||
+                (fps != 30 && (fps != 25 || (*profile)->dol2)) || cfg->mp4_fps > (unsigned)fps ||
                 (cfg->mjpeg_enable && cfg->mjpeg_fps > (unsigned)fps))) {
         HAL_DANGER("v5", "Unsupported sensor or output frame rate\n");
         rc = -1;
@@ -210,7 +212,7 @@ static int system_init(void)
     if (raw_dir >= 0) {
         pools.max_pool_cnt = 2;
         pools.common_pool[1].blk_size = WIDTH * HEIGHT * 2;
-        pools.common_pool[1].blk_cnt = 4;
+        pools.common_pool[1].blk_cnt = state.profile->dol2 ? 6 : 4;
     }
     if (app_config.mp4_width != WIDTH || app_config.mp4_height != HEIGHT) {
         /* Retain the sensor-sized pool for on-demand JPEG capture. */
@@ -252,7 +254,7 @@ static int receiver_init(void)
         .input_mode = INPUT_MODE_MIPI, .data_rate = MIPI_DATA_RATE_X1,
         .img_rect = {0, OB_LINES, WIDTH, HEIGHT},
         .mipi_attr = { .input_data_type = bits == 16 ? DATA_TYPE_RAW_16BIT : DATA_TYPE_RAW_12BIT,
-            .wdr_mode = OT_MIPI_WDR_MODE_NONE,
+            .wdr_mode = state.profile->dol2 ? OT_MIPI_WDR_MODE_VC : OT_MIPI_WDR_MODE_NONE,
             .lane_id = {0, 1, 2, 3, -1, -1, -1, -1} }
     };
     ext_data_type_t ext = { .num = 3, .ext_data_bit_width = {bits, bits, bits},
@@ -283,8 +285,10 @@ static int input_init(void)
         .ad_chn_id = {-1, -1, -1, -1}, .data_seq = OT_VI_DATA_SEQ_YVYU,
         .data_type = OT_VI_DATA_TYPE_RAW, .in_size = {WIDTH, HEIGHT}
     };
-    ot_vi_wdr_fusion_grp_attr fusion = { .wdr_mode = OT_WDR_MODE_NONE,
-        .cache_line = HEIGHT, .pipe_id = {0} };
+    const int count = state.profile->dol2 ? 2 : 1;
+    ot_vi_wdr_fusion_grp_attr fusion = {
+        .wdr_mode = state.profile->dol2 ? OT_WDR_MODE_2To1_LINE : OT_WDR_MODE_NONE,
+        .cache_line = HEIGHT, .pipe_id = {0, state.profile->dol2 ? 1 : 0} };
     ot_vi_pipe_attr pipe = { .size = {WIDTH, HEIGHT},
         .pixel_format = state.profile->format, .isp_bypass = TD_FALSE,
         .compress_mode = OT_COMPRESS_MODE_NONE, .frame_rate_ctrl = {-1, -1} };
@@ -294,18 +298,23 @@ static int input_init(void)
     TRY(ss_mpi_vi_set_dev_attr(0, &dev));
     TRY(ss_mpi_vi_enable_dev(0));
     state.dev = true;
-    TRY(ss_mpi_vi_bind(0, 0));
-    state.bound = true;
+    for (int i = 0; i < count; ++i) {
+        TRY(ss_mpi_vi_bind(0, i));
+        state.bound[i] = true;
+    }
     TRY(ss_mpi_vi_set_wdr_fusion_grp_attr(0, &fusion));
-    TRY(ss_mpi_vi_create_pipe(0, &pipe));
-    state.pipe = true;
-    ot_vi_pipe_attr actual;
-    TRY(ss_mpi_vi_get_pipe_attr(0, &actual));
-    if (actual.pixel_format != pipe.pixel_format || actual.compress_mode != pipe.compress_mode ||
-        actual.isp_bypass || actual.size.width != WIDTH || actual.size.height != HEIGHT)
-        HAL_ERROR("v5", "VI pipe disagrees with sensor profile\n");
-    TRY(ss_mpi_vi_start_pipe(0));
-    state.running = true;
+    for (int i = 0; i < count; ++i) {
+        TRY(ss_mpi_vi_create_pipe(i, &pipe));
+        state.pipe[i] = true;
+        ot_vi_pipe_attr actual;
+        TRY(ss_mpi_vi_get_pipe_attr(i, &actual));
+        if (actual.pixel_format != pipe.pixel_format || actual.compress_mode != pipe.compress_mode ||
+            actual.isp_bypass || actual.size.width != WIDTH || actual.size.height != HEIGHT)
+            HAL_ERROR("v5", "VI pipe %d disagrees with sensor profile\n", i);
+        TRY(ss_mpi_vi_start_pipe(i));
+        state.running[i] = true;
+    }
+    /* Only the master pipe owns the ISP, output channel and VPSS link. */
     TRY(ss_mpi_vi_set_chn_attr(0, 0, &ch));
     TRY(ss_mpi_vi_enable_chn(0, 0));
     state.output = true;
@@ -367,7 +376,7 @@ static int isp_init(const struct AppConfig *cfg)
     ot_isp_pub_attr attr = {
         .wnd_rect = {0, 0, WIDTH, HEIGHT}, .sns_size = {WIDTH, HEIGHT},
         .frame_rate = state.input_fps, .bayer_format = OT_ISP_BAYER_RGGB,
-        .wdr_mode = OT_WDR_MODE_NONE,
+        .wdr_mode = state.profile->dol2 ? OT_WDR_MODE_2To1_LINE : OT_WDR_MODE_NONE,
         .mipi_crop_attr = { .mipi_crop_offset = {0, 0, WIDTH, HEIGHT + OB_LINES} }
     };
     ot_isp_sns_commbus bus = { .i2c_dev = 3 };
@@ -382,6 +391,18 @@ static int isp_init(const struct AppConfig *cfg)
     state.isp = true;
     TRY(ss_mpi_isp_set_pub_attr(0, &attr));
     TRY(ss_mpi_isp_init(0));
+    if (state.profile->dol2) {
+        /* The shared linear defaults leave DRC off. Use one tone curve
+         * after WDR fusion and bypass the separate linear gamma table. */
+        ot_isp_drc_attr drc;
+        ot_isp_gamma_attr gamma;
+        TRY(ss_mpi_isp_get_drc_attr(0, &drc));
+        TRY(ss_mpi_isp_get_gamma_attr(0, &gamma));
+        drc.enable = TD_TRUE;
+        gamma.enable = TD_FALSE;
+        TRY(ss_mpi_isp_set_drc_attr(0, &drc));
+        TRY(ss_mpi_isp_set_gamma_attr(0, &gamma));
+    }
     ot_isp_exposure_attr exp;
     TRY(ss_mpi_isp_get_exposure_attr(0, &exp));
     exp.auto_attr.ae_mode = OT_ISP_AE_MODE_FIX_FRAME_RATE;
@@ -700,9 +721,12 @@ int v5_stop(void)
     DROP(awb, ss_mpi_awb_unregister(0, &awb));
     DROP(ae, ss_mpi_ae_unregister(0, &ae));
     DROP(output, ss_mpi_vi_disable_chn(0, 0));
-    DROP(running, ss_mpi_vi_stop_pipe(0));
-    DROP(pipe, ss_mpi_vi_destroy_pipe(0));
-    DROP(bound, ss_mpi_vi_unbind(0, 0));
+    for (int i = 1; i >= 0; --i) {
+        DROP(running[i], ss_mpi_vi_stop_pipe(i));
+        DROP(pipe[i], ss_mpi_vi_destroy_pipe(i));
+    }
+    for (int i = 1; i >= 0; --i)
+        DROP(bound[i], ss_mpi_vi_unbind(0, i));
     DROP(dev, ss_mpi_vi_disable_dev(0));
     if (state.sns_clk && ioctl(state.rx, OT_MIPI_RESET_SENSOR, &zero)) failed = 1;
     DROP(sns_clk, ioctl(state.rx, OT_MIPI_DISABLE_SENSOR_CLOCK, &zero));

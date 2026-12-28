@@ -6,6 +6,7 @@ typedef struct {
     const char *object;
     unsigned bits, rate;
     ot_pixel_format format;
+    unsigned dol2;
 } v5_profile;
 
 int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned height);
