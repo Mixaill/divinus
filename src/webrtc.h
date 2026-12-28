@@ -6,7 +6,8 @@
 enum { WEBRTC_TOKEN = 33, WEBRTC_SDP = 4096 };
 
 /* The HTTP owner serializes signaling. The preview thread polls both codecs. */
-int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP]);
+int webrtc_offer(const char *address, bool hevc, unsigned preview_fps,
+                 char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP]);
 int webrtc_answer(const char *token, const char *sdp, uint32_t *base);
 static inline uint32_t webrtc_ticks(uint32_t base, uint64_t pts_us)
 {

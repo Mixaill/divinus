@@ -862,7 +862,7 @@ static void signal_webrtc(http_request_t *req)
         if (getsockname(fd, (struct sockaddr *)&local, &len) || local.sin_family != AF_INET ||
             !inet_ntop(AF_INET, &local.sin_addr, address, sizeof(address)))
             return send_http_error(fd, 503);
-        rc = webrtc_offer(address, hevc, token, sdp);
+        rc = webrtc_offer(address, hevc, v5_preview_fps(), token, sdp);
     } else if (!strcmp(req->payload, "stop")) {
         rc = webrtc_close(session);
     } else {

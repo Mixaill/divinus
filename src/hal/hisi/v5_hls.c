@@ -31,7 +31,7 @@ static time_t now(void)
 
 /* The sensor rate is fixed for the lifetime of the pipeline. Match the
  * GOP and fragment duration to the actual input, including 25 Hz INIs. */
-static unsigned preview_fps(void)
+unsigned v5_preview_fps(void)
 {
     unsigned fps = v5_sensor_fps();
     return fps < HLS_MAX_FPS ? fps : HLS_MAX_FPS;
@@ -45,7 +45,7 @@ static int set_output(bool m, bool f)
         .pixel_format = OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420,
         .dynamic_range = OT_DYNAMIC_RANGE_SDR8, .video_format = OT_VIDEO_FORMAT_LINEAR,
         .compress_mode = OT_COMPRESS_MODE_NONE,
-        .frame_rate = {v5_sensor_fps(), preview_fps()}
+        .frame_rate = {v5_sensor_fps(), v5_preview_fps()}
     };
     return ss_mpi_vpss_set_chn_attr(0, 2, &ch);
 }
@@ -68,7 +68,7 @@ int v5_hls_orientation(bool m, bool f)
 
 static int start(void)
 {
-    unsigned fps = preview_fps();
+    unsigned fps = v5_preview_fps();
     ot_venc_chn_attr attr = {
         .venc_attr = { .type = OT_PT_H264, .max_pic_width = HLS_WIDTH,
             .max_pic_height = HLS_HEIGHT, .buf_size = HLS_WIDTH * HLS_HEIGHT,
@@ -158,6 +158,9 @@ static int append(struct mux *m, const unsigned char *buf, unsigned len, bool *i
         if (type == NalUnitType_SPS) {
             if (size < 4 || size > sizeof(m->sps)) return -1;
             memcpy(m->sps, nal, m->sps_len = size);
+            /* B040 still signals Level 4.1 at 1080p60. Match the SDP in
+             * the private SPS used by both WebRTC and the HLS init segment. */
+            if (v5_preview_fps() > 30 && m->sps[3] == 41) m->sps[3] = 42;
         } else if (type == NalUnitType_PPS) {
             if (size > sizeof(m->pps)) return -1;
             memcpy(m->pps, nal, m->pps_len = size);
@@ -179,7 +182,7 @@ static int publish(struct mux *m)
     /* Each published GOP is one second. A new VENC session must not reset
      * decode time while media sequence numbers continue increasing. */
     uint64_t ticks = (uint64_t)sequence * 90000;
-    if (write_moof(&pos, &fragment, sequence + 1, 0, ticks, 90000 / preview_fps(),
+    if (write_moof(&pos, &fragment, sequence + 1, 0, ticks, 90000 / v5_preview_fps(),
                    m->samples, m->frames, NULL, 0) ||
         put_u32_be(&fragment, bytes + 8) || put_str4(&fragment, "mdat") ||
         put(&fragment, m->data.buf, bytes)) {
@@ -254,7 +257,7 @@ static int read_frame(struct mux *m)
     if (idr) {
         m->since_idr = 0;
         m->need_idr = false;
-    } else if (m->since_idr < preview_fps()) ++m->since_idr;
+    } else if (m->since_idr < v5_preview_fps()) ++m->since_idr;
     if (m->rtc_only) {
         m->data.offset = 0;
         return 0;
@@ -264,10 +267,13 @@ static int read_frame(struct mux *m)
         m->data.offset = 0;
         return 0;
     }
-    m->samples[m->frames++] = (struct SampleInfo){
-        .size = m->data.offset - start, .duration = 90000 / preview_fps(), .flags = idr ? 0 : 65536
+    /* Keep the GOP exactly one second even at rates such as 59 Hz. */
+    unsigned fps = v5_preview_fps(), i = m->frames++;
+    m->samples[i] = (struct SampleInfo){
+        .size = m->data.offset - start, .flags = idr ? 0 : 65536,
+        .duration = (i + 1) * 90000 / fps - i * 90000 / fps
     };
-    return m->frames == preview_fps() ? publish(m) : 0;
+    return m->frames == fps ? publish(m) : 0;
 }
 
 /* Keep one hardware AVC channel. WebRTC consumes individual pictures, and
@@ -307,7 +313,7 @@ void *v5_hls_run(void *arg)
             }
             /* Coalesce PLI bursts. A fresh encoder already starts with an IDR. */
             if (webrtc_needs_idr()) mux.need_idr = true;
-            if (join_hls || (mux.need_idr && mux.rtc_only && mux.since_idr >= preview_fps() / 5)) {
+            if (join_hls || (mux.need_idr && mux.rtc_only && mux.since_idr >= v5_preview_fps() / 5)) {
                 if (ss_mpi_venc_request_idr(1, TD_TRUE))
                     HAL_WARNING("hls", "Cannot refresh preview, waiting for next IDR\n");
                 mux.need_idr = false;

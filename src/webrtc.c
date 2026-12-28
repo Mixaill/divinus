@@ -93,7 +93,8 @@ static struct viewer *lookup(const char *token)
     return NULL;
 }
 
-int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP])
+int webrtc_offer(const char *address, bool hevc, unsigned preview_fps,
+                 char token[WEBRTC_TOKEN], char sdp[WEBRTC_SDP])
 {
     unsigned slot;
     pthread_mutex_lock(&lock);
@@ -120,12 +121,15 @@ int webrtc_offer(const char *address, bool hevc, char token[WEBRTC_TOKEN], char 
 
     rtcConfiguration config = { .bindAddress = address, .disableAutoNegotiation = true,
         .portRangeBegin = 53000, .portRangeEnd = 53003, .mtu = 1200 };
+    /* 1920x1080 above 30 fps needs AVC Level 4.2. */
+    const char *avc = preview_fps > 30 ?
+        "profile-level-id=42002a;packetization-mode=1;level-asymmetry-allowed=1" :
+        "profile-level-id=420029;packetization-mode=1;level-asymmetry-allowed=1";
     rtcTrackInit track = { .direction = RTC_DIRECTION_SENDONLY,
         .codec = hevc ? RTC_CODEC_H265 : RTC_CODEC_H264,
         .payloadType = VIDEO_PT, .ssrc = random.ssrc, .mid = "0", .name = "divinus",
         .msid = "live", .trackId = "video",
-        .profile = hevc ? "profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST" :
-                          "profile-level-id=420029;packetization-mode=1;level-asymmetry-allowed=1" };
+        .profile = hevc ? "profile-id=1;tier-flag=0;level-id=153;tx-mode=SRST" : avc };
     rtcPacketizerInit packetizer = { .ssrc = track.ssrc, .cname = track.name,
         .payloadType = VIDEO_PT, .clockRate = 90000, .sequenceNumber = random.sequence,
         .timestamp = v.base, .maxFragmentSize = 1100, .nalSeparator = RTC_NAL_SEPARATOR_LENGTH };
