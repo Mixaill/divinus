@@ -15,6 +15,7 @@
 #include "v5_sensor.h"
 #include "v5_rate.h"
 #include "v5_settings.h"
+#include "v5_controls.h"
 #include "v5_snapshot.h"
 #include "v5_mjpeg.h"
 #include "v5_hls.h"
@@ -375,6 +376,25 @@ static void set_frequency(ot_isp_exposure_attr *exp, int hz)
         filter->frequency = hz;
         filter->mode = OT_ISP_ANTIFLICKER_AUTO_MODE;
     }
+}
+
+int v5_camera_isp_status(char *out, size_t size)
+{
+    int n = v5_isp_status(out, size);
+    if (n < 0 || (size_t)n >= size) return -1;
+    pthread_mutex_lock(&encoder_lock);
+    int m = state.ready && keepRunning ? v5_controls_status(out+n, size-n) : -1;
+    pthread_mutex_unlock(&encoder_lock);
+    return m < 0 ? -1 : n+m;
+}
+
+enum v5_result v5_camera_isp_write(char *form)
+{
+    if (strstr(form, "antiflicker=")) return v5_isp_write(form);
+    pthread_mutex_lock(&encoder_lock);
+    enum v5_result rc = state.ready && keepRunning ? v5_controls_write(form) : V5_DRIVER_ERROR;
+    pthread_mutex_unlock(&encoder_lock);
+    return rc;
 }
 
 enum v5_result v5_update_flicker(int hz)
@@ -753,6 +773,7 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         v5_rate_name[cfg->mp4_mode], cfg->mp4_bitrate, cfg->mp4_gop,
         state.profile->object, state.profile->rate);
     pthread_mutex_lock(&encoder_lock);
+    v5_controls_init(v5_mode_index(state.profile), state.input_fps);
     state.ready = true;
     pthread_mutex_unlock(&encoder_lock);
     return 0;

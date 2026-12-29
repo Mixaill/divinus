@@ -3,6 +3,7 @@
 #include <math.h>
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_settings.h"
+#include "hal/hisi/v5_controls.h"
 #include "hal/hisi/v5_night.h"
 #include "hal/hisi/v5_hls.h"
 #ifdef DIVINUS_WEBRTC
@@ -790,7 +791,7 @@ static void camera_settings(http_request_t *req, int (*read_status)(char *, size
             rc = strlen(layout) > 512 || req->paysize > 1024 * 1024 ? V5_INVALID :
                 v5_osd_write(overlay, layout, req->payload, req->paysize);
         else if (req->paysize > (overlay >= 0 || write_form == v5_profile_write ||
-                 write_form == v5_services_write || write_form == clock_command ? 512 : 160) ||
+                 write_form == v5_services_write || write_form == v5_camera_isp_write || write_form == clock_command ? 512 : 160) ||
                  memchr(req->payload, 0, req->paysize))
             rc = V5_INVALID;
         else
@@ -1038,7 +1039,7 @@ void respond_request(http_request_t *req) {
         return;
     }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/isp") && !req->query) {
-        camera_settings(req, v5_isp_status, v5_isp_write, -1);
+        camera_settings(req, v5_camera_isp_status, v5_camera_isp_write, -1);
         return;
     }
     if (plat == HAL_PLATFORM_V5 && EQUALS(req->uri, "/api/record") && !req->query) {

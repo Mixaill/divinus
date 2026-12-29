@@ -123,9 +123,12 @@
 		.video-grid fieldset { margin: 0; min-width: 0; }
 		.video-grid label { display: grid; grid-template-columns: 1fr 40%; gap: 1em; align-items: center; }
 		.video-grid input, .video-grid select { margin: 0; width: 100%; min-width: 0; padding: .6em; }
-		#exposure-storage, #video-storage, #night-storage, #overlay-storage { color: #475569; margin: 1em 0; }
-		#exposure-message, #video-message, #night-message, #overlay-message, #profile-message, #services-message, #restart-message { margin: 0 auto 0 0; }
-		#exposure-message.error, #video-message.error, #night-message.error, #overlay-message.error { color: #b91c1c; }
+		#controls-form .actions { flex-wrap: wrap; }
+		#controls-form small { display: block; color: #475569; }
+		#controls-actual { overflow-wrap: anywhere; }
+		#controls-storage, #exposure-storage, #video-storage, #night-storage, #overlay-storage { color: #475569; margin: 1em 0; }
+		#controls-message, #exposure-message, #video-message, #night-message, #overlay-message, #profile-message, #services-message, #restart-message { margin: 0 auto 0 0; }
+		#controls-message.error, #exposure-message.error, #video-message.error, #night-message.error, #overlay-message.error { color: #b91c1c; }
 		#exposure-form button:disabled, #video-form button:disabled, #night-form button:disabled, #overlay-form button:disabled { opacity: .6; cursor: default; }
 
 		/* Utilities */
@@ -186,7 +189,7 @@
 			.menu-toggle[aria-expanded="true"] + .menu-links { display: block; }
 			.menu-links a { display: block; padding: .75em 1em; }
 			.actions .btn { flex: 1 1 auto; text-align: center; padding: .75em; }
-			#exposure-message, #video-message, #night-message, #overlay-message { width: 100%; }
+			#controls-message, #exposure-message, #video-message, #night-message, #overlay-message { width: 100%; }
 			#overlay-form .video-grid label { grid-template-columns: 1fr 54%; }
 		#overlay-form input[type=color] { height: 2.5em; padding: .15em; border: 1px solid var(--border); }
 		.video-grid fieldset { padding: 1em; }
@@ -726,7 +729,71 @@
 			exposure.hidden = false;
 			var frequency = document.getElementById('isp_antiflicker');
 			exposure.querySelector('label').appendChild(frequency);
-			setupForm('exposure', 'isp', {antiflicker: frequency});
+			setupForm('exposure', 'isp', {antiflicker: frequency}, function(data) {
+				if (data.actual && !document.getElementById('controls-form').dataset.ready) setupControls();
+			});
+		}
+
+		function setupControls() {
+			var form = document.getElementById('controls-form');
+			form.dataset.ready = '1';
+			var fields = {}, sequence = 0;
+			form.querySelectorAll('[name]').forEach(function(el) { fields[el.name] = el; });
+			function enable() {
+				form.querySelectorAll('input[type=number]').forEach(function(el) {
+					var balance = ['r','gr','gb','b'].includes(el.name);
+					el.disabled = (balance ? fields.wb : fields.ae).value != 'manual';
+					if (el.disabled && (!el.value || el.valueAsNumber < +el.min ||
+						el.valueAsNumber > +el.max || !Number.isInteger(el.valueAsNumber))) el.value = el.min;
+				});
+			}
+			function show(a) {
+				document.getElementById('controls-actual').textContent =
+					'ISP · ' + a.us + ' µs · gains ' + [a.again,a.dgain,a.isp_gain].join(' / ') +
+					' · ISO ' + a.iso + ' · WB ' + a.wb.join(' / ') + ' · ' + a.temperature +
+					' K · CCM ' + a.ccm.join(' ');
+			}
+			function read() {
+				var ticket = ++sequence;
+				fetch('/api/isp', {cache:'no-store'}).then(function(res) {
+					if (!res.ok) throw Error();
+					return res.json();
+				}).then(function(data) {
+					if (ticket == sequence) show(data.actual);
+				}).catch(function() {
+					if (ticket == sequence) document.getElementById('controls-actual').textContent = 'ISP read failed.';
+				});
+			}
+			form.addEventListener('change', enable);
+			document.getElementById('controls-read').onclick = read;
+			document.getElementById('controls-auto').onclick = function() {
+				fields.ae.value = fields.wb.value = fields.ccm.value = 'auto';
+				Object.keys(fields).forEach(function(k) {
+					if (fields[k].type == 'number') fields[k].value = fields[k].min;
+				});
+				enable();
+				document.getElementById('controls-apply').click();
+			};
+			setupForm('controls', 'isp', fields, function(data) {
+				form.parentElement.hidden = false;
+				data.saved = data.controls_saved;
+				fields.ae.options[1].disabled = !data.manual_ae;
+				fields.ccm.options[1].disabled = fields.ccm.options[2].disabled = !data.presets;
+				document.getElementById('controls-note').textContent = data.sensor + ' · ' + data.rate + ' fps. ' +
+					(data.controls_skipped ? 'Saved controls skipped. ' : '') +
+					(data.manual_ae ? '' : 'DOL2 uses automatic exposure. ') +
+					(data.presets ? '2178 K matrices are for the calibration light only.' : 'CCM presets require Linear 4K30.');
+				form.querySelectorAll('input[type=number]').forEach(function(el) {
+					var range = data.limits[el.name] || data.limits.wb;
+					el.min = range[0]; el.max = range[1];
+					el.parentElement.querySelector('small').textContent = range.join(' – ');
+				});
+				++sequence;
+				show(data.actual);
+				// setupForm assigns each value immediately after this callback.
+				Promise.resolve().then(enable);
+				setTimeout(read, 700);
+			});
 		}
 
 		function setupClock() {
@@ -1213,6 +1280,41 @@
 					<button type="submit" class="btn primary" disabled>Save</button>
 				</div>
 			</form>
+			<details id="controls-panel" hidden>
+				<summary>Exposure and colour</summary>
+				<form id="controls-form">
+					<input type="hidden" name="sensor"><input type="hidden" name="rate">
+					<p id="controls-note"></p>
+					<div class="video-grid">
+						<fieldset disabled>
+							<legend>Exposure · unity gain 1024</legend>
+							<label>Exposure<select name="ae"><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
+							<label><span>Shutter (µs)<small></small></span><input name="us" type="number" required></label>
+							<label><span>Analogue gain<small></small></span><input name="again" type="number" required></label>
+							<label><span>Digital gain<small></small></span><input name="dgain" type="number" required></label>
+							<label><span>ISP gain<small></small></span><input name="isp_gain" type="number" required></label>
+						</fieldset>
+						<fieldset disabled>
+							<legend>White balance · unity gain 256</legend>
+							<label>WB<select name="wb"><option value="auto">Auto</option><option value="manual">Manual</option></select></label>
+							<label><span>R<small></small></span><input name="r" type="number" required></label>
+							<label><span>Gr<small></small></span><input name="gr" type="number" required></label>
+							<label><span>Gb<small></small></span><input name="gb" type="number" required></label>
+							<label><span>B<small></small></span><input name="b" type="number" required></label>
+							<label>CCM<select name="ccm"><option value="auto">Auto</option><option value="grey2178">Grey 2178 K</option><option value="classic2178">Classic 2178 K</option></select></label>
+						</fieldset>
+					</div>
+					<p id="controls-actual"></p>
+					<p id="controls-storage"></p>
+					<div class="actions">
+						<span id="controls-message" role="status" aria-live="polite"></span>
+						<button type="button" class="btn" id="controls-read">Read ISP</button>
+						<button type="button" class="btn" id="controls-auto" disabled>Auto now</button>
+						<button type="button" class="btn" id="controls-apply" disabled>Apply</button>
+						<button type="submit" class="btn primary" disabled>Save</button>
+					</div>
+				</form>
+			</details>
 			<details id="profile-panel" hidden>
 				<summary>Sensor and stream settings<span id="active-sensor"></span></summary>
 				<form id="profile-form">
