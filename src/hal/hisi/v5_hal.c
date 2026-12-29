@@ -16,6 +16,7 @@
 #include "v5_rate.h"
 #include "v5_settings.h"
 #include "v5_controls.h"
+#include "v5_sync.h"
 #include "v5_snapshot.h"
 #include "v5_mjpeg.h"
 #include "v5_hls.h"
@@ -232,9 +233,15 @@ int v5_raw_open(const char *path)
 
 void v5_raw_capture(void)
 {
-    if (raw_dir >= 0 && state.streaming &&
-        v5_raw_save(raw_dir, state.profile, state.profile->width, state.profile->height))
-        HAL_DANGER("v5", "RAW capture failed\n");
+    if (raw_dir < 0 || !state.streaming) return;
+    const char *sync = getenv("DIVINUS_RAW_SYNC");
+    int rc;
+    if (sync && !strcmp(sync, "1")) {
+        pthread_mutex_lock(&encoder_lock);
+        rc = v5_sync_capture(raw_dir, state.profile);
+        pthread_mutex_unlock(&encoder_lock);
+    } else rc = v5_raw_save(raw_dir, state.profile, state.profile->width, state.profile->height);
+    if (rc) HAL_DANGER("v5", "RAW capture failed\n");
 }
 
 static int system_init(void)
@@ -662,6 +669,7 @@ static int deliver_frame(const ot_venc_stream *stream)
 #ifdef DIVINUS_WEBRTC
     if (app_config.mp4_codecH265) webrtc_hevc_frame(&frame);
 #endif
+    v5_sync_video(&frame);
     return state.deliver(0, &frame);
 }
 

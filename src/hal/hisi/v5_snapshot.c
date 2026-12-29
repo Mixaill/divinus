@@ -27,12 +27,24 @@ static int copy_plane(const ot_video_frame *f, int plane, unsigned width,
 
 int v5_copy_yuv(int chn, unsigned char *nv21, unsigned width, unsigned height)
 {
+    return v5_copy_yuv_pts(chn, nv21, width, height, NULL, 0);
+}
+
+int v5_copy_yuv_pts(int chn, unsigned char *nv21, unsigned width, unsigned height, unsigned long long *pts, unsigned long long target)
+{
     ot_video_frame_info frame = {0};
-    int rc = ss_mpi_vpss_get_chn_frame(0, chn, &frame, v5_sensor_fps() == 1 ? 2000 : 1000);
+    int rc;
+    for (unsigned attempt = 0; ; attempt++) {
+        rc = ss_mpi_vpss_get_chn_frame(0, chn, &frame, v5_sensor_fps() == 1 ? 2000 : 1000);
+        if (rc || !target || attempt >= 3 || frame.video_frame.pts >= target ||
+            target - frame.video_frame.pts <= 3000) break;
+        if (ss_mpi_vpss_release_chn_frame(0, chn, &frame)) return -1;
+    }
     if (rc) {
         HAL_DANGER("v5", "VPSS frame timed out (%#x)\n", (unsigned)rc);
     } else {
         const ot_video_frame *f = &frame.video_frame;
+        if (pts) *pts = f->pts;
         rc = f->width != width || f->height != height ||
              f->pixel_format != OT_PIXEL_FORMAT_YVU_SEMIPLANAR_420 ||
              f->video_format != OT_VIDEO_FORMAT_LINEAR ||

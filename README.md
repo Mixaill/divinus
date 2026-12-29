@@ -74,7 +74,7 @@ _* At the moment, text, RGB or bitfield bitmaps and PNG overlays are handled, mo
 [^18]: SSC377\(D/DE/QE\) and SSC378\[DE/QE\]
 [^19]: SSC359G
 [^20]: V851S\(E\) and V853
-[^21]: [SIP-K585K5 with IMX585](doc/hi3519dv500.md), AVC or HEVC for RTSP and fMP4 with OSD, H.264 HLS, JPEG and MJPEG via libjpeg, optional Bayer capture in Linear RAW12 and Clear HDR RAW12/16 on OT MPP B040. Optional [WebRTC Live](doc/hi3519dv500.md#webrtc-preview) prefers 4K H.265 and automatically falls back to 1080p H.264. Audio input has been tested with synthetic PCM in QEMU.
+[^21]: [SIP-K585K5 with IMX585](doc/hi3519dv500.md), AVC or HEVC for RTSP and fMP4 with OSD, H.264 HLS, JPEG and MJPEG via libjpeg, optional Bayer capture in Linear RAW12, Clear HDR RAW12/16 and DOL2 on OT MPP B040. [Media controls](doc/hi3519dv500.md#exposure-and-colour) include exposure, WB and CCM. Optional [WebRTC Live](doc/hi3519dv500.md#webrtc-preview) prefers 4K H.265 and automatically falls back to 1080p H.264. Audio input has been tested with synthetic PCM in QEMU.
 
 
 ### Documentation

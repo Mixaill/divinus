@@ -34,7 +34,7 @@ static int copy_plane(const ot_video_frame *f, const v5_profile *profile,
  * across a frame boundary, so catch up the older pipe a bounded number
  * of times. Never publish two unrelated exposures as a pair. */
 static int acquire(const v5_profile *profile, unsigned width, unsigned height,
-                   unsigned row, unsigned char *data, ot_video_frame_info *info)
+                   unsigned row, unsigned char *data, ot_video_frame_info *info, struct v5_companions *extra)
 {
     const int count = profile->dol2 ? 2 : 1;
     const ot_vi_frame_dump_attr enabled = { .enable = TD_TRUE, .depth = 1 };
@@ -78,6 +78,7 @@ static int acquire(const v5_profile *profile, unsigned width, unsigned height,
         rc = ss_mpi_vi_release_pipe_frame(older, &info[older]);
         if (rc) goto done;
     }
+    if (extra) rc = extra->sample(extra, info[0].video_frame.pts);
     for (int i = 0; i < count && !rc; ++i)
         rc = copy_plane(&info[i].video_frame, profile, width, height, row,
                         data + (size_t)i * row * height);
@@ -109,6 +110,12 @@ static int save_file(int dir, const char *name, const void *buf, size_t size)
 
 int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned height)
 {
+    return v5_raw_bundle(dir, profile, width, height, NULL);
+}
+
+int v5_raw_bundle(int dir, const v5_profile *profile, unsigned width, unsigned height,
+                  struct v5_companions *extra)
+{
     if (!width || !height || (profile->bits != 12 && profile->bits != 16) ||
         width > UINT32_MAX / 16 || (width * profile->bits) % 8) return -1;
     const unsigned row = width * profile->bits / 8;
@@ -119,7 +126,7 @@ int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned hei
     unsigned char *data = malloc((size_t)count * bytes);
     if (!data) HAL_ERROR("v5", "Cannot allocate RAW snapshot\n");
     ot_video_frame_info info[2] = {0};
-    int rc = acquire(profile, width, height, row, data, info);
+    int rc = acquire(profile, width, height, row, data, info, extra);
     if (rc) {
         free(data);
         return rc;
@@ -127,7 +134,7 @@ int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned hei
 
     /* Metadata appears last. Do not follow symlinks or replace earlier captures. */
     const ot_video_frame *f = &info[0].video_frame;
-    char stem[80], raw[2][96], json[96], meta[768], pipes[192] = "\"pipe\":0";
+    char stem[80], raw[4][96], json[96], meta[1280], pipes[192] = "\"pipe\":0";
     snprintf(stem, sizeof(stem), "imx585-%u-%" PRIu64 "-%u", profile->bits,
              (uint64_t)f->pts, f->time_ref);
     if (count == 2) {
@@ -144,13 +151,22 @@ int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned hei
     int len = snprintf(meta, sizeof(meta),
         "{\"sensor\":\"%s\",%s,\"bayer\":\"RGGB\",\"bits\":%u,"
         "\"packing\":\"%s\",\"width\":%u,\"height\":%u,\"stride\":%u,"
-        "\"source_stride\":%u,\"pts\":%" PRIu64 ",\"time_ref\":%u,\"bytes\":%u}\n",
+        "\"source_stride\":%u,\"pts\":%" PRIu64 ",\"time_ref\":%u,\"bytes\":%u%s}\n",
         profile->object, pipes, profile->bits, profile->bits == 16 ? "u16le" : "packed12le",
-        width, height, row, f->stride[0], (uint64_t)f->pts, f->time_ref, bytes);
+        width, height, row, f->stride[0], (uint64_t)f->pts, f->time_ref, bytes,
+        extra ? extra->metadata : "");
     unsigned written = 0;
     while (written < count && !save_file(dir, raw[written], data + (size_t)written * bytes, bytes))
         ++written;
-    if (written != count || len <= 0 || (size_t)len >= sizeof(meta) || save_file(dir, json, meta, len)) {
+    if (extra && written == count) {
+        snprintf(raw[count], sizeof(raw[count]), "%s.nv21", stem);
+        snprintf(raw[count+1], sizeof(raw[count+1]), "%s.h265", stem);
+        if (!save_file(dir, raw[count], extra->nv21, extra->width * extra->height * 3 / 2)) {
+            ++written;
+            if (!save_file(dir, raw[count+1], extra->hevc, extra->hevc_size)) ++written;
+        }
+    }
+    if (written != count + (extra ? 2 : 0) || len <= 0 || (size_t)len >= sizeof(meta) || save_file(dir, json, meta, len)) {
         while (written) unlinkat(dir, raw[--written], 0);
         rc = -1;
     }
