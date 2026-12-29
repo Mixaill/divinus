@@ -38,7 +38,7 @@ static int read_attrs(struct attrs *a)
            ss_mpi_isp_get_wb_attr(0, &a->wb) || ss_mpi_isp_get_ccm_attr(0, &a->ccm);
 }
 
-int v5_measure(char *out, size_t size)
+int v5_measure(struct v5_reading *out)
 {
     ot_isp_exp_info ae = {0};
     ot_isp_wb_info wb = {0};
@@ -48,13 +48,16 @@ int v5_measure(char *out, size_t size)
     int m[9];
     for (unsigned i = 0; i < 9; i++)
         m[i] = wb.ccm[i] & 0x8000 ? -(wb.ccm[i] & 0x7fff) : wb.ccm[i];
-    return snprintf(out, size,
+    out->start = pts;
+    out->end = end;
+    int n = snprintf(out->json, sizeof(out->json),
         "{\"pts\":%llu,\"end_pts\":%llu,\"us\":%u,\"again\":%u,\"dgain\":%u,"
         "\"isp_gain\":%u,\"iso\":%u,\"wb\":[%u,%u,%u,%u],\"temperature\":%u,"
         "\"ccm\":[%d,%d,%d,%d,%d,%d,%d,%d,%d]}",
         (unsigned long long)pts, (unsigned long long)end, ae.exp_time, ae.a_gain, ae.d_gain,
         ae.isp_d_gain, ae.iso, wb.r_gain, wb.gr_gain, wb.gb_gain, wb.b_gain, wb.color_temp,
         m[0],m[1],m[2],m[3],m[4],m[5],m[6],m[7],m[8]);
+    return n > 0 && (size_t)n < sizeof(out->json) ? 0 : -1;
 }
 
 static struct controls from_attrs(const struct attrs *a)
@@ -207,9 +210,8 @@ enum v5_result v5_controls_write(char *form)
 int v5_controls_status(char *out, size_t size)
 {
     struct attrs a;
-    char actual[384];
-    int len = v5_measure(actual, sizeof(actual));
-    if (len < 0 || (size_t)len >= sizeof(actual) || read_attrs(&a)) return -1;
+    struct v5_reading actual;
+    if (v5_measure(&actual) || read_attrs(&a)) return -1;
     struct controls c = from_attrs(&a);
     const unsigned *v = c.value;
     return snprintf(out, size,
@@ -224,7 +226,7 @@ int v5_controls_status(char *out, size_t size)
         presets ? "true" : "false", c.ae ? "manual" : "auto", c.wb ? "manual" : "auto",
         c.ccm < 3 ? profiles[c.ccm] : "external",
         v[US],v[AGAIN],v[DGAIN],v[ISP],v[R],v[GR],v[GB],v[B],
-        limit[US],limit[AGAIN],limit[DGAIN],actual,
+        limit[US],limit[AGAIN],limit[DGAIN],actual.json,
         !skipped && equal(&c, &saved) ? "true" : "false", skipped ? "true" : "false");
 }
 #endif
