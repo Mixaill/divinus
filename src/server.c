@@ -1956,28 +1956,7 @@ void respond_request(http_request_t *req) {
 }
 
 void *server_thread(void *vargp) {
-    int ret, server_fd = *((int *)vargp);
-    int enable = 1;
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(int)) < 0) {
-        HAL_WARNING("server", "setsockopt(SO_REUSEADDR) failed");
-        fflush(stdout);
-    }
-
-    fcntl(server_fd, F_SETFL, fcntl(server_fd, F_GETFL, 0) | O_NONBLOCK);
-
-    struct sockaddr_in client, server = {
-        .sin_family = AF_INET,
-        .sin_port = htons(app_config.web_port),
-        .sin_addr.s_addr = htonl(INADDR_ANY)
-    };
-    if (ret = bind(server_fd, (struct sockaddr *)&server, sizeof(server))) {
-        HAL_DANGER("server", "%s (%d)\n", strerror(errno), errno);
-        keepRunning = 0;
-        close_socket_fd(server_fd);
-        return NULL;
-    }
-    listen(server_fd, 128);
-
+    int server_fd = *((int *)vargp);
     struct pollfd fds[HTTP_MAX_CLIENTS + 1];
     http_request_t reqs[HTTP_MAX_CLIENTS];
 
@@ -2124,7 +2103,23 @@ int server_start() {
     }
     pthread_mutex_init(&client_fds_mutex, NULL);
 
+    /* Bind before returning to main. A worker that cannot listen must
+       never look like a healthy HTTP service to the startup script. */
     server_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (server_fd < 0) HAL_ERROR("server", "Cannot open HTTP socket\n");
+    int enable = 1;
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)) < 0)
+        HAL_WARNING("server", "setsockopt(SO_REUSEADDR) failed\n");
+    struct sockaddr_in server = {
+        .sin_family = AF_INET, .sin_port = htons(app_config.web_port),
+        .sin_addr.s_addr = htonl(INADDR_ANY)
+    };
+    if (fcntl(server_fd, F_SETFL, fcntl(server_fd, F_GETFL, 0) | O_NONBLOCK) < 0 ||
+        bind(server_fd, (struct sockaddr *)&server, sizeof(server)) || listen(server_fd, 128)) {
+        int error = errno;
+        close_socket_fd(server_fd);
+        HAL_ERROR("server", "HTTP listener failed: %s\n", strerror(error));
+    }
 
     {
         pthread_attr_t thread_attr;
@@ -2139,8 +2134,11 @@ int server_start() {
         if (pthread_attr_setstacksize(&thread_attr, new_stacksize))
             HAL_WARNING("server", "Can't set stack size %zu\n", new_stacksize);
         if (pthread_create(
-            &server_thread_id, &thread_attr, server_thread, (void *)&server_fd))
+            &server_thread_id, &thread_attr, server_thread, (void *)&server_fd)) {
+            pthread_attr_destroy(&thread_attr);
+            close_socket_fd(server_fd);
             HAL_ERROR("server", "Starting the server thread failed!\n");
+        }
         if (pthread_attr_setstacksize(&thread_attr, stacksize))
             HAL_DANGER("server", "Can't set stack size %zu\n", stacksize);
         pthread_attr_destroy(&thread_attr);
@@ -2152,7 +2150,6 @@ int server_start() {
 int server_stop() {
     keepRunning = 0;
 
-    close_socket_fd(server_fd);
     pthread_join(server_thread_id, NULL);
 #ifdef DIVINUS_HISI_V5
     v5_osd_cleanup();

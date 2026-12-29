@@ -10,6 +10,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <poll.h>
+#include <stdatomic.h>
 #include <sys/ioctl.h>
 #include "v5_sensor.h"
 #include "v5_rate.h"
@@ -664,6 +665,9 @@ static int read_frame(void)
     return rc;
 }
 
+/* Published only after two complete deliveries and VENC releases. */
+static atomic_bool first_frames;
+
 static void *video_run(void *arg)
 {
     struct pollfd fd = { .fd = channel.fileDesc, .events = POLLIN };
@@ -679,8 +683,11 @@ static void *video_run(void *arg)
             break;
         }
         idle = 0;
-        if (++frames == 2) HAL_INFO("v5", "First two %s frames delivered\n",
-            app_config.mp4_codecH265 ? "HEVC" : "AVC");
+        if (++frames == 2) {
+            HAL_INFO("v5", "First two %s frames delivered\n",
+                app_config.mp4_codecH265 ? "HEVC" : "AVC");
+            atomic_store(&first_frames, true);
+        }
     }
     return NULL;
 }
@@ -688,6 +695,7 @@ static void *video_run(void *arg)
 int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
 {
     if (state.lib || !deliver || validate(cfg, &state.profile, &state.input_fps)) return -1;
+    atomic_store(&first_frames, false);
     state.lib = dlopen("/usr/lib/sensors/libsns_imx585.so", RTLD_NOW | RTLD_LOCAL);
     if (!state.lib) HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
     state.sns = dlsym(state.lib, state.profile->object);
@@ -700,6 +708,14 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         HAL_ERROR("v5", "Failed to start IMX585 pipeline\n");
     }
     state.streaming = true;
+    /* Bound startup even if only one frame arrives. The normal VENC poll
+       timeout is 10 s. Include room for the slowest supported rate (1 Hz). */
+    for (unsigned i = 0; i < 240 && keepRunning && !atomic_load(&first_frames); ++i)
+        usleep(50000);
+    if (!keepRunning || !atomic_load(&first_frames)) {
+        v5_stop();
+        HAL_ERROR("v5", "No initial video frames\n");
+    }
     if (cfg->mjpeg_enable && cfg->web_port) {
         if (v5_mjpeg_orientation(cfg->mirror, cfg->flip) ||
             launch(&state.mjpeg_tid, cfg->venc_stream_thread_stack_size, v5_mjpeg_run)) {

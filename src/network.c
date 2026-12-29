@@ -104,11 +104,8 @@ int network_start(void) {
     if (!configured)
         return EXIT_FAILURE;
 
-    if (app_config.mdns_enable && netinfo.count)
-        mdns_start();
-
-    if (app_config.onvif_enable)
-        start_onvif();
+    int failed = app_config.mdns_enable && netinfo.count && mdns_start();
+    if (app_config.onvif_enable && start_onvif()) failed = 1;
 
     pthread_attr_t thread_attr;
     pthread_attr_init(&thread_attr);
@@ -120,13 +117,14 @@ int network_start(void) {
     watching = 1;
     if (pthread_create(&watchPid, &thread_attr, (void *(*)(void *))network_watch, NULL)) {
         watching = 0;
+        failed = 1;
         HAL_DANGER("network", "Failed to start the address watcher!\n");
     }
     if (pthread_attr_setstacksize(&thread_attr, stacksize))
         HAL_DANGER("network", "Can't set stack size %zu\n", stacksize);
     pthread_attr_destroy(&thread_attr);
 
-    return EXIT_SUCCESS;
+    return failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
 
 void network_stop(void) {

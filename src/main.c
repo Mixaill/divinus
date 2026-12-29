@@ -109,9 +109,23 @@ int main(int argc, char *argv[]) {
     if (app_config.watchdog)
         watchdog_start(app_config.watchdog);
 
-    network_start();
+#ifdef DIVINUS_HISI_V5
+    /* The NAND service requires authenticated listeners. Diagnostic
+       launches retain their own policy, including RTSP-only operation. */
+    if (getenv("DIVINUS_REQUIRE_AUTH") &&
+        (!app_config.web_port || !app_config.web_enable_auth || app_config.web_auth_skiplocal ||
+         !*app_config.web_auth_user || !*app_config.web_auth_pass ||
+         (app_config.rtsp_enable && (!app_config.rtsp_enable_auth || !app_config.rtsp_port)) ||
+         (app_config.onvif_enable && (!app_config.onvif_enable_auth ||
+          !*app_config.onvif_auth_user || !*app_config.onvif_auth_pass))))
+        HAL_ERROR("v5", "Required service authentication is missing\n");
+#endif
+    int network_error = network_start();
+    if (network_error && plat == HAL_PLATFORM_V5)
+        HAL_ERROR("network", "Network services failed to start\n");
 
-    if (app_config.web_port) server_start();
+    if (app_config.web_port && server_start())
+        HAL_ERROR("server", "Cannot start HTTP server\n");
 
     if (app_config.rtsp_enable) {
         const char *user = NULL, *pass = NULL;
@@ -151,9 +165,17 @@ int main(int argc, char *argv[]) {
     if (app_config.osd_enable)
         region_start();
 
-    if (app_config.record_enable && app_config.record_continuous)
-        record_start();
+    if (app_config.record_enable && app_config.record_continuous &&
+        !record_start() && plat == HAL_PLATFORM_V5)
+        HAL_ERROR("record", "Cannot start continuous recording\n");
 
+#ifdef DIVINUS_HISI_V5
+    if (!keepRunning) return EXIT_FAILURE;
+    fprintf(stderr, "[v5] READY pid=%ld codec=%s http=%s rtsp=%s\n",
+        (long)getpid(), app_config.mp4_codecH265 ? "H265" : "H264",
+        !app_config.web_port ? "off" : app_config.web_enable_auth ? "auth" : "open",
+        !app_config.rtsp_enable ? "off" : app_config.rtsp_enable_auth ? "auth" : "open");
+#endif
     while (keepRunning) {
         if (app_config.rtsp_enable) rtsp_tick(rtspHandle);
 #ifdef DIVINUS_HISI_V5

@@ -135,7 +135,7 @@ struct __rtsp_obj_t {
     threadpool_handle pool;
     bufpool_handle con_pool;
     bufpool_handle transfer_pool;
-    unsigned short port;
+    int listener;
     struct __time_stat_t stat;
     char isH265;
     unsigned char audioPt;

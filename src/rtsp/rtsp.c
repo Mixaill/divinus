@@ -853,12 +853,9 @@ static void *rtspThrFxn(void *v)
     struct sock_select_t    socks = {};
 
     int     ret_select;
-    int     server_fd = -1;
+    int     server_fd = rh->listener;
 
     DASSERT(thread_check_isoleted_job(h) == SUCCESS, goto error);
-
-    /* open tcp connection */
-    ASSERT((server_fd = __bind_tcp(rh->port)) > 0, goto error);
 
     socks.nfds = server_fd + 1;
     socks.h_rtsp = rh;
@@ -902,8 +899,6 @@ error:
     /* Make sure the other threads aren't waiting for us */
     thread_sync_cleanup(h);
 
-    if (server_fd > 0) close(server_fd);
-
     return status;
 }
 
@@ -933,6 +928,7 @@ void rtsp_finish(rtsp_handle h)
             threadpool_delete(h->pool);
         }
 
+        if (h->listener > 0) close(h->listener);
         pthread_mutex_destroy(&h->mutex);
 
         FREE(h);
@@ -962,11 +958,15 @@ rtsp_handle rtsp_create_configured(unsigned char max_con, unsigned int port, int
     nh->start_header = start_header;
     nh->audioPt = 255;
     nh->max_con = max_con;
-    nh->port = port;
+    nh->listener = -1;
     nh->priority = priority;
 
     pthread_mutex_init(&nh->mutex,NULL);
 
+    /* The caller must know about bind/listen failures before declaring
+       the stream ready. The handle owns the socket until join. */
+    nh->listener = __bind_tcp(port);
+    if (nh->listener <= 0) goto error;
     ASSERT(nh->pool = threadpool_create(nh), goto error);
     ASSERT(nh->con_pool =  __connectionpool_create(max_con), goto error);
     ASSERT(nh->transfer_pool =  __transpool_create(max_con), goto error);

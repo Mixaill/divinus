@@ -1,4 +1,5 @@
 #include "onvif.h"
+#include <stdint.h>
 
 IMPORT_STR(.rodata, "../res/onvif/capabilities.xml", capabilitiesxml);
 extern const char capabilitiesxml[];
@@ -28,12 +29,22 @@ extern NetInfo netinfo;
 pthread_t onvifPid = 0;
 
 int start_onvif(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) HAL_ERROR("onvif", "Failed to create socket!\n");
+    struct sockaddr_in addr = {
+        .sin_family = AF_INET, .sin_addr.s_addr = INADDR_ANY, .sin_port = htons(3702)
+    };
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+        close(fd);
+        HAL_ERROR("onvif", "Failed to bind socket!\n");
+    }
     pthread_attr_t thread_attr;
     pthread_attr_init(&thread_attr);
     int rc = pthread_attr_setstacksize(&thread_attr, 64 * 1024);
-    if (!rc) rc = pthread_create(&onvifPid, &thread_attr, onvif_thread, NULL);
+    if (!rc) rc = pthread_create(&onvifPid, &thread_attr, onvif_thread, (void *)(intptr_t)fd);
     pthread_attr_destroy(&thread_attr);
     if (rc) {
+        close(fd);
         onvifPid = 0;
         HAL_ERROR("onvif", "Cannot start discovery: %s\n", strerror(rc));
     }
@@ -46,32 +57,15 @@ void stop_onvif(void) {
 }
 
 void *onvif_thread(void *arg) {
-    (void)arg;
     char request[4096], response[4096];
-    int servfd, reqLen;
-    struct sockaddr_in servaddr, clntaddr;
+    int servfd = (int)(intptr_t)arg, reqLen;
+    struct sockaddr_in clntaddr;
     socklen_t clntsz;
-
-    if ((servfd = socket(AF_INET, SOCK_DGRAM, 0)) == -1) {
-        HAL_DANGER("onvif", "Failed to create socket!\n");
-        return (void*)EXIT_FAILURE;
-    }
-
-    memset(&servaddr, 0, sizeof(servaddr));
-    servaddr.sin_family = AF_INET;
-    servaddr.sin_addr.s_addr = INADDR_ANY;
-    servaddr.sin_port = htons(3702);
 
     struct ip_mreq group = {
         .imr_multiaddr.s_addr = inet_addr("239.255.255.250"),
         .imr_interface.s_addr = htonl(INADDR_ANY)
     };
-
-    if (bind(servfd, (struct sockaddr *)&servaddr, sizeof(servaddr)) == -1) {
-        close(servfd);
-        HAL_DANGER("onvif", "Failed to bind socket!\n");
-        return (void*)EXIT_FAILURE;
-    }
 
     bool joined = false, joinReported = false;
 
