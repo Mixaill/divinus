@@ -92,7 +92,7 @@ static bool write_yaml(FILE *in, FILE *out, const struct v5_field *fields, unsig
     const char *section = "";
     bool ok = false, newline = true;
     size_t indent = 2;
-    if (!count || count > 31) return false;
+    if (count > 31) return false;
     for (;;) {
         ssize_t length = getline(&line, &cap, in);
         bool boundary = length < 0 || !strchr(" \t#;\r\n", line[0]);
@@ -165,14 +165,45 @@ done:
     return ok;
 }
 
-static bool prepare(char *tmp, const struct v5_field *fields, unsigned count, bool insert)
+/* Only Media owns this first line. Other editors copy it verbatim, so
+ * later password and service changes survive both confirmation and undo. */
+#define BACKUP "# Divinus-V5-Media-v1 "
+static int read_backup(FILE *in, char *form)
+{
+    char line[sizeof(BACKUP) + V5_BACKUP_SIZE];
+    if (!fgets(line, sizeof(line), in)) return -1;
+    if (strncmp(line, BACKUP, sizeof(BACKUP) - 1))
+        return fseek(in, 0, SEEK_SET) ? -1 : 0;
+    char *start = line + sizeof(BACKUP) - 1;
+    char *end = strchr(start, '\n');
+    if (!end || end == start || end - start >= V5_BACKUP_SIZE) return -1;
+    *end = 0;
+    strcpy(form, start);
+    return 1;
+}
+
+int v5_read_backup(char form[V5_BACKUP_SIZE])
+{
+    if (!*app_config_path) return 0;
+    FILE *in = fopen(app_config_path, "r");
+    if (!in) return -1;
+    int result = read_backup(in, form);
+    fclose(in);
+    return result;
+}
+
+static bool prepare(char *tmp, const struct v5_field *fields, unsigned count, bool insert,
+                    const char *backup)
 {
     FILE *in = fopen(app_config_path, "r");
     if (!in) return false;
     sprintf(tmp, "%s.XXXXXX", app_config_path);
     int fd = mkstemp(tmp);
     FILE *out = fd < 0 ? NULL : fdopen(fd, "w");
-    bool ok = out && write_yaml(in, out, fields, count, insert) && !fflush(out) && !fsync(fd);
+    char previous[V5_BACKUP_SIZE];
+    bool ok = out && (!backup || (read_backup(in, previous) >= 0 &&
+              (!*backup || fprintf(out, BACKUP "%s\n", backup) > 0))) &&
+              write_yaml(in, out, fields, count, insert) && !fflush(out) && !fsync(fd);
     if (out) {
         if (fclose(out)) ok = false;
     } else if (fd >= 0) close(fd);
@@ -183,13 +214,18 @@ static bool prepare(char *tmp, const struct v5_field *fields, unsigned count, bo
 
 bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count)
 {
-    return prepare(tmp, fields, count, false);
+    return prepare(tmp, fields, count, false, NULL);
 }
 
 enum v5_result v5_save_options(const struct v5_field *fields, unsigned count)
 {
+    return v5_save_profile(fields, count, NULL);
+}
+
+enum v5_result v5_save_profile(const struct v5_field *fields, unsigned count, const char *backup)
+{
     char tmp[PATH_MAX + 8];
-    if (!prepare(tmp, fields, count, true)) return V5_IO_ERROR;
+    if (!prepare(tmp, fields, count, true, backup)) return V5_IO_ERROR;
     if (!rename(tmp, app_config_path)) return V5_OK;
     unlink(tmp);
     return V5_IO_ERROR;

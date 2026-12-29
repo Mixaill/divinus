@@ -21,6 +21,7 @@ volatile char graceful = 0, keepRunning = 1;
 
 #ifdef DIVINUS_HISI_V5
 #include "hal/hisi/v5_night.h"
+#include "hal/hisi/v5_profile.h"
 #include <dirent.h>
 #include <fcntl.h>
 
@@ -39,6 +40,17 @@ static void restart(char **argv)
     }
     execv("/proc/self/exe", argv);
     perror("Restarting Divinus");
+}
+
+static volatile sig_atomic_t stopping, reload_requested;
+
+/* All started SDK workers must be stopped before reaching this point.
+ * Re-exec the same process, never launch a second owner of the MPP. */
+static void recover(char **argv, const char *why)
+{
+    if (stopping || getenv("DIVINUS_RECOVERED") || !v5_profile_restore()) return;
+    HAL_WARNING("v5", "Restored previous Media profile after %s failure\n", why);
+    if (!stopping && !setenv("DIVINUS_RECOVERED", why, 1)) restart(argv);
 }
 
 static volatile sig_atomic_t raw_requested;
@@ -60,6 +72,13 @@ void handle_error(int signo) {
 }
 
 void handle_exit(int signo) {
+#ifdef DIVINUS_HISI_V5
+    if (signo == SIGHUP) {
+        reload_requested = 1;
+        return;
+    }
+    stopping = 1;
+#endif
     write(STDERR_FILENO, "Graceful shutdown...\n", 21);
     keepRunning = 0;
     graceful = (signo == SIGHUP);
@@ -103,8 +122,12 @@ int main(int argc, char *argv[]) {
         HAL_COLOR("\033[0m\033[7m"), GIT_REV, family, HAL_COLOR("\033[0m"));
     fprintf(stderr, "Chip ID: %s\n", chip);
 
-    if (app_config_parse() != CONFIG_OK)
+    if (app_config_parse() != CONFIG_OK) {
+#ifdef DIVINUS_HISI_V5
+        recover(argv, "config");
+#endif
         HAL_ERROR("hal", "Can't load app config 'divinus.yaml'\n");
+    }
 
     if (app_config.watchdog)
         watchdog_start(app_config.watchdog);
@@ -149,8 +172,15 @@ int main(int argc, char *argv[]) {
     if (app_config.stream_enable && media_start())
         HAL_ERROR("media", "Cannot start configured stream output!\n");
 
-    if (sdk_start())
+    int sdk_error = sdk_start();
+    if (sdk_error) {
+#ifdef DIVINUS_HISI_V5
+        keepRunning = 0;
+        goto stop_services;
+#else
         HAL_ERROR("hal", "Failed to start SDK!\n");
+#endif
+    }
 
     if (app_config.night_mode_enable)
 #ifdef DIVINUS_HISI_V5
@@ -165,12 +195,20 @@ int main(int argc, char *argv[]) {
     if (app_config.osd_enable)
         region_start();
 
-    if (app_config.record_enable && app_config.record_continuous &&
-        !record_start() && plat == HAL_PLATFORM_V5)
-        HAL_ERROR("record", "Cannot start continuous recording\n");
+    if (app_config.record_enable && app_config.record_continuous) {
+        if (!record_start() && plat == HAL_PLATFORM_V5) {
+            HAL_DANGER("record", "Cannot start continuous recording\n");
+            keepRunning = 0;
+        }
+    }
 
 #ifdef DIVINUS_HISI_V5
-    if (!keepRunning) return EXIT_FAILURE;
+    bool confirmed = keepRunning && v5_profile_confirm();
+    if (!confirmed) {
+        HAL_DANGER("v5", "Cannot confirm Media startup\n");
+        keepRunning = 0;
+        goto stop_outputs;
+    }
     fprintf(stderr, "[v5] READY pid=%ld codec=%s http=%s rtsp=%s\n",
         (long)getpid(), app_config.mp4_codecH265 ? "H265" : "H264",
         !app_config.web_port ? "off" : app_config.web_enable_auth ? "auth" : "open",
@@ -179,6 +217,15 @@ int main(int argc, char *argv[]) {
     while (keepRunning) {
         if (app_config.rtsp_enable) rtsp_tick(rtspHandle);
 #ifdef DIVINUS_HISI_V5
+        if (reload_requested) {
+            reload_requested = 0;
+            if (record_reserve_restart()) {
+                graceful = 1;
+                keepRunning = 0;
+                break;
+            }
+            fprintf(stderr, "[v5] RESTART_BLOCKED pid=%ld\n", (long)getpid());
+        }
         if (app_config.night_mode_enable) v5_night_tick();
         if (raw_requested) {
             raw_requested = 0;
@@ -189,6 +236,9 @@ int main(int argc, char *argv[]) {
         sleep(1);
     }
 
+#ifdef DIVINUS_HISI_V5
+stop_outputs:
+#endif
     if (app_config.record_enable) record_stop();
 
     if (app_config.http_post_enable)
@@ -205,6 +255,10 @@ int main(int argc, char *argv[]) {
 #endif
 
     sdk_stop();
+#ifdef DIVINUS_HISI_V5
+stop_services:
+    /* sdk_start already unwound a partial pipeline on error. */
+#endif
 
     if (app_config.stream_enable)
         media_stop();
@@ -223,6 +277,14 @@ int main(int argc, char *argv[]) {
 
     if (app_config.watchdog)
         watchdog_stop();
+
+#ifdef DIVINUS_HISI_V5
+    if (sdk_error) {
+        recover(argv, v5_start_failure());
+        HAL_ERROR("hal", "Failed to start SDK!\n");
+    }
+    if (!confirmed) return EXIT_FAILURE;
+#endif
 
     /* V5 saves are committed atomically. A generic .bak may be stale. */
     if (!graceful && plat != HAL_PLATFORM_V5)

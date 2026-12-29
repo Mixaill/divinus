@@ -136,5 +136,26 @@ int main(void)
     fixture("mp4:\n  profile: HP\n  profile: BP\n");
     CHECK(v5_save_options(options, 5) == V5_IO_ERROR);
     verify("mp4:\n  profile: HP\n  profile: BP\n");
+    fixture(EXTRA "mp4:\n  codec: H265\n");
+    char form[V5_BACKUP_SIZE];
+    struct v5_field avc = {"mp4","codec","H264"};
+    struct v5_field hevc = {"mp4","codec","H265"};
+    struct v5_field later = {"rtsp","enable","false"};
+    CHECK(v5_read_backup(form) == 0);
+    CHECK(v5_save_profile(&avc, 1, "codec=H265") == V5_OK);
+    CHECK(v5_save_options(&later, 1) == V5_OK);
+    CHECK(v5_read_backup(form) == 1 && !strcmp(form, "codec=H265"));
+    fail_rename = true;
+    CHECK(v5_save_profile(&hevc, 1, "") == V5_IO_ERROR);
+    CHECK(v5_read_backup(form) == 1 && !strcmp(form, "codec=H265"));
+    fail_rename = false;
+    CHECK(v5_save_profile(&hevc, 1, "") == V5_OK);
+    verify(EXTRA "mp4:\n  codec: H265\nrtsp:\n  enable: false\n");
+    CHECK(v5_save_profile(&avc, 1, "codec=H265") == V5_OK);
+    CHECK(v5_save_profile(NULL, 0, "") == V5_OK);
+    verify(EXTRA "mp4:\n  codec: H264\nrtsp:\n  enable: false\n");
+    CHECK(v5_read_backup(form) == 0);
+    fixture("# Divinus-V5-Media-v1 truncated");
+    CHECK(v5_read_backup(form) == -1);
     CHECK_DONE();
 }

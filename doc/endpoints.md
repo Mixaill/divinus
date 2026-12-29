@@ -68,7 +68,14 @@ or dol2) and `sensor_rate` (1–60 fps for bin and crop, 1–30 for linear and
 Clear HDR, fixed at 30 for dol2). The main stream's `fps` must not exceed
 `sensor_rate`. MJPEG `mfps` remains capped at 30. Older clients
 may omit both fields to preserve the saved pair. Send both to change it.
-During restart, retry GET after HTTP 503 until the sensor is ready.
+During restart, retry GET after HTTP 503 until startup completes. Check
+`recovery` on the confirmed profile. An empty string means no recovery.
+After a failed trial, `object` identifies a missing sensor library or
+symbol, `pipeline` an SDK initialization failure, `frames` a failure to
+deliver two initial frames and `config` a configuration parse error.
+The value clears on the next successful Media Save or normal restart.
+An active recording blocks POST `/api/restart` with HTTP 400 and also
+blocks a SIGHUP reload.
 
 Send complete forms. The j and m prefixes select JPEG and MJPEG dimensions
 and quality. `preview` enables MJPEG, `mrate` is its bitrate, and the final

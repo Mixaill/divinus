@@ -667,6 +667,12 @@ static int read_frame(void)
 
 /* Published only after two complete deliveries and VENC releases. */
 static atomic_bool first_frames;
+static const char *failure = "pipeline";
+
+const char *v5_start_failure(void)
+{
+    return failure;
+}
 
 static void *video_run(void *arg)
 {
@@ -697,8 +703,15 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
     if (state.lib || !deliver || validate(cfg, &state.profile, &state.input_fps)) return -1;
     atomic_store(&first_frames, false);
     state.lib = dlopen("/usr/lib/sensors/libsns_imx585.so", RTLD_NOW | RTLD_LOCAL);
-    if (!state.lib) HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
+    if (!state.lib) {
+        failure = "object";
+        HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
+    }
     state.sns = dlsym(state.lib, state.profile->object);
+    if (!state.sns) {
+        failure = "object";
+        HAL_DANGER("v5", "Missing sensor object %s\n", state.profile->object);
+    }
     state.deliver = deliver;
     if (!state.sns || !state.sns->pfn_set_bus_info || !state.sns->pfn_register_callback ||
         !state.sns->pfn_un_register_callback || system_init() || receiver_init() ||
@@ -713,6 +726,7 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
     for (unsigned i = 0; i < 240 && keepRunning && !atomic_load(&first_frames); ++i)
         usleep(50000);
     if (!keepRunning || !atomic_load(&first_frames)) {
+        failure = "frames";
         v5_stop();
         HAL_ERROR("v5", "No initial video frames\n");
     }

@@ -853,6 +853,13 @@
 				if (!data.sensor_fps) return;
 				bitrates(+data.rate, data.bitrate);
 				document.getElementById('profile-panel').hidden = false;
+				var notice = document.getElementById('profile-recovery');
+				var cause = { object: 'The sensor driver or mode is missing.',
+					config: 'Divinus could not read the configuration.',
+					pipeline: 'The camera could not start the media pipeline.',
+					frames: 'The encoder did not deliver the first two frames.' };
+				notice.hidden = !data.recovery;
+				notice.textContent = data.recovery ? 'Previous media profile restored. ' + cause[data.recovery] : '';
 				updateSensor(data.sensor_mode, data.sensor_rate, false);
 				var current = sensor.querySelector('option[value="' + data.active_sensor_mode + '"]');
 				active.textContent = 'Active · ' + current.textContent + ' · ' + data.sensor_fps + ' fps';
@@ -888,7 +895,7 @@
 						check.onloadend = function() {
 							if (check.status == 200 && check.response && check.response.sensor_fps && !check.response.pending)
 								return location.reload();
-							if (++attempts < 15) setTimeout(poll, 1200);
+							if (++attempts < 40) setTimeout(poll, 1200);
 							else failure();
 						};
 						check.send();
@@ -1150,6 +1157,7 @@
 			<a id="snapshot" href="image.jpg" class="white" target="_blank" rel="noopener">Snapshot</a>
 		</div>
 	</nav>
+	<div class="c cont" id="profile-recovery" role="alert" hidden></div>
 	<section class="panel" id="live">
 		<div class="c cont">
 			<h2 class="unl">Live</h2>

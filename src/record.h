@@ -20,5 +20,6 @@
 bool record_start(void);
 void record_stop(void);
 bool record_active(void);
+bool record_reserve_restart(void);
 time_t record_start_time(void);
 void record_ingest_fragment(bool keyframe);

@@ -16,12 +16,15 @@ int main(void) {
     mp4_set_sps("fake sps", 8, 1);
     mp4_set_pps("pps", 3, 1);
     assert(record_start());
+    assert(!record_reserve_restart());
     frame(false);
     frame(true);
     frame(false);
     frame(true);
     record_stop();
     assert(!record_active());
+    assert(record_reserve_restart());
+    assert(!record_start() && !record_reserve_restart());
     glob_t files;
     assert(!glob("segments/*.mp4", 0, NULL, &files));
     assert(files.gl_pathc == 2);

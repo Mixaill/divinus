@@ -28,6 +28,10 @@ bool v5_decode(const char *src, char *out, size_t size);
 bool v5_number(const char *text, unsigned min, unsigned max, unsigned *out);
 bool v5_prepare_yaml(char *tmp, const struct v5_field *fields, unsigned count);
 
+/* A profile trial and its rollback form are one atomic YAML change. */
+#define V5_BACKUP_SIZE 512
+int v5_read_backup(char form[V5_BACKUP_SIZE]);
+enum v5_result v5_save_profile(const struct v5_field *fields, unsigned count, const char *backup);
 enum v5_result v5_save_options(const struct v5_field *fields, unsigned count);
 
 enum v5_result v5_update_flicker(int hz);

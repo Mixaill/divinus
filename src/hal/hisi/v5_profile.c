@@ -5,6 +5,7 @@
 #include "v5_profile.h"
 #include "v5_sensor.h"
 #include "v5_services.h"
+#include <stdatomic.h>
 
 /* Configuration for the next process. Never change the live dimensions,
  * buffer sizes, clock rates or codec underneath a producer or muxer. */
@@ -52,6 +53,8 @@ static const struct option options[] = {
 _Static_assert(sizeof(options) / sizeof(*options) == COUNT, "incomplete startup form");
 static int active[COUNT], saved[COUNT];
 static bool initialized;
+static atomic_bool ready;
+static const char *recovery = "";
 
 static bool parse(const struct option *o, const char *value, int *out)
 {
@@ -141,10 +144,77 @@ int v5_profile_status(char *out, size_t size)
         used += n;
     }
     int n = snprintf(out + used, size - used,
-        "\"saved\":true,\"pending\":%s,\"sensor_fps\":%u,\"active_sensor_mode\":\"%s\",\"audio_available\":%s",
+        "\"saved\":true,\"pending\":%s,\"sensor_fps\":%u,\"active_sensor_mode\":\"%s\",\"audio_available\":%s,\"recovery\":\"%s\"",
         memcmp(active, saved, sizeof(active)) ? "true" : "false", v5_sensor_fps(),
-        v5_mode_names[active[SENSOR]], audio_available() ? "true" : "false");
+        v5_mode_names[active[SENSOR]], audio_available() ? "true" : "false", recovery);
     return n < 0 ? -1 : (int)used + n;
+}
+
+static bool decode(char *form, struct v5_field *fields, int *next, unsigned count)
+{
+    bool save = false;
+    for (unsigned i = 0; i < count; ++i)
+        fields[i] = (struct v5_field){options[i].section, options[i].name, NULL};
+    if (!v5_parse_form(form, fields, count, &save) || !save) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!parse(&options[i], fields[i].value, &next[i])) return false;
+        fields[i].key = options[i].key;
+    }
+    return true;
+}
+
+/* Store only validated Media scalars, never paths, credentials or other YAML.
+ * A second Save before Restart must still roll back to the running profile. */
+static bool encode_active(char *form)
+{
+    strcpy(form, "action=save");
+    size_t used = strlen(form);
+    for (unsigned i = 0; i < COUNT; ++i) {
+        const struct option *o = &options[i];
+        if (active[i] < o->min || active[i] > o->max) return false;
+        int n = o->choices ?
+            snprintf(form + used, V5_BACKUP_SIZE - used, "&%s=%s", o->name, o->choices[active[i]]) :
+            snprintf(form + used, V5_BACKUP_SIZE - used, "&%s=%d", o->name, active[i]);
+        if (n < 0 || (size_t)n >= V5_BACKUP_SIZE - used) return false;
+        used += n;
+    }
+    return true;
+}
+
+bool v5_profile_restore(void)
+{
+    char form[V5_BACKUP_SIZE];
+    struct v5_field fields[COUNT];
+    int previous[COUNT];
+    if (v5_read_backup(form) != 1) return false;
+    /* Consume the marker before exec. Even a broken fallback cannot loop. */
+    if (!decode(form, fields, previous, COUNT) || v5_save_profile(fields, COUNT, "") != V5_OK) {
+        HAL_DANGER("v5", "Cannot restore saved Media settings\n");
+        return false;
+    }
+    return true;
+}
+
+bool v5_profile_confirm(void)
+{
+    char form[V5_BACKUP_SIZE];
+    int pending = v5_read_backup(form);
+    if (pending < 0 || (pending && v5_save_profile(NULL, 0, "") != V5_OK)) return false;
+    const char *why = getenv("DIVINUS_RECOVERED");
+    if (why) {
+        if (!strcmp(why, "object")) recovery = "object";
+        else if (!strcmp(why, "frames")) recovery = "frames";
+        else if (!strcmp(why, "config")) recovery = "config";
+        else recovery = "pipeline";
+        unsetenv("DIVINUS_RECOVERED");
+    }
+    atomic_store(&ready, true);
+    return true;
+}
+
+bool v5_profile_ready(void)
+{
+    return atomic_load(&ready);
 }
 
 enum v5_result v5_profile_write(char *form)
@@ -156,14 +226,7 @@ enum v5_result v5_profile_write(char *form)
     struct v5_field fields[COUNT];
     int next[COUNT];
     memcpy(next, saved, sizeof(next));
-    bool save = false;
-    for (unsigned i = 0; i < count; ++i)
-        fields[i] = (struct v5_field){options[i].section, options[i].name, NULL};
-    if (!v5_parse_form(form, fields, count, &save) || !save) return V5_INVALID;
-    for (unsigned i = 0; i < count; ++i) {
-        if (!parse(&options[i], fields[i].value, &next[i])) return V5_INVALID;
-        fields[i].key = options[i].key;
-    }
+    if (!decode(form, fields, next, count)) return V5_INVALID;
     int fps = next[SENSOR_RATE];
     const v5_profile *p = v5_readout(next[SENSOR], fps);
     if (!p || next[FPS] > fps || !v5_fits(p, next[WIDTH], next[HEIGHT]) ||
@@ -177,8 +240,13 @@ enum v5_result v5_profile_write(char *form)
         (next[RATE] != 8000 && next[RATE] != 16000 && next[RATE] != 24000 &&
          next[RATE] != 32000 && next[RATE] != 48000)) return V5_INVALID;
 
-    enum v5_result rc = v5_save_options(fields, count);
-    if (rc == V5_OK) memcpy(saved, next, sizeof(saved));
+    char backup[V5_BACKUP_SIZE] = "";
+    if (memcmp(active, next, sizeof(active)) && !encode_active(backup)) return V5_INVALID;
+    enum v5_result rc = v5_save_profile(fields, count, backup);
+    if (rc == V5_OK) {
+        recovery = "";
+        memcpy(saved, next, sizeof(saved));
+    }
     return rc;
 }
 #endif

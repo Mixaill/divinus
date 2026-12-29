@@ -6,6 +6,7 @@ struct AppConfig;
 void v5_system_identify(void);
 float v5_system_readtemp(void);
 int v5_start(const struct AppConfig *config, int (*deliver)(char, hal_vidstream *));
+const char *v5_start_failure(void);
 unsigned v5_sensor_fps(void);
 void v5_video_request_idr(void);
 int v5_video_snapshot_grab(unsigned width, unsigned height, unsigned quality,

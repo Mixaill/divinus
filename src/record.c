@@ -9,7 +9,17 @@ static struct Mp4State recordState;
 static unsigned long long recordSize;
 static time_t recordStartTime;
 static time_t recordLastFlush;
-static bool recordActive;
+static bool recordActive, restarting;
+
+/* A recording must not start between a restart check and HTTP shutdown.
+ * The reservation lives until exec or process exit. */
+bool record_reserve_restart(void) {
+    pthread_mutex_lock(&recordMtx);
+    bool allowed = !recordActive && !restarting;
+    if (allowed) restarting = true;
+    pthread_mutex_unlock(&recordMtx);
+    return allowed;
+}
 static char recordPath[RECORD_PATH_MAX];
 
 static bool record_ensure_dir(const char *path) {
@@ -236,6 +246,10 @@ static void record_flush_locked(void) {
 bool record_start(void) {
     pthread_mutex_lock(&recordMtx);
 
+    if (restarting) {
+        pthread_mutex_unlock(&recordMtx);
+        return false;
+    }
     if (recordActive) {
         pthread_mutex_unlock(&recordMtx);
         return true;
