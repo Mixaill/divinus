@@ -4,7 +4,7 @@
 #include "v5_raw.h"
 
 enum v5_mode {
-    V5_LINEAR, V5_CROP, V5_BIN, V5_HDR12, V5_HDR16, V5_DOL2, V5_MODE_COUNT,
+    V5_LINEAR, V5_CROP, V5_BIN, V5_HDR12, V5_HDR16, V5_DOL2, V5_RAW10, V5_MODE_COUNT,
     /* The two extra RX configurations share the crop and bin UI modes. */
     V5_CROP60 = V5_MODE_COUNT, V5_BIN60, V5_READOUT_COUNT
 };

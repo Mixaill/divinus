@@ -3,11 +3,12 @@
 #include "ot_common_video.h"
 
 typedef struct {
-    const char *object;
+    const char *object; /* Legacy INI and RAW metadata identifier. */
     unsigned bits, rate;
     ot_pixel_format format;
     unsigned dol2;
     unsigned width, height, ob_lines;
+    unsigned sns_mode;
 } v5_profile;
 
 /* Optional, caller-owned companions. sample runs while VI still owns the frames. */

@@ -45,22 +45,24 @@ static hal_chnstate channel;
 static pthread_mutex_t encoder_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Clear HDR is combined in the sensor. DOL2 uses two RAW12 VCs.
- * Use the ordinary sensor objects: Divinus owns PHY programming. */
+ * The SDK selects the readout on a single IMX585 sensor object. */
 const char *const v5_mode_names[V5_MODE_COUNT] = {
     [V5_LINEAR] = "linear", [V5_CROP] = "crop", [V5_BIN] = "bin",
-    [V5_HDR12] = "hdr12", [V5_HDR16] = "hdr16", [V5_DOL2] = "dol2"
+    [V5_HDR12] = "hdr12", [V5_HDR16] = "hdr16", [V5_DOL2] = "dol2",
+    [V5_RAW10] = "raw10"
 };
 
 /* RX0 must skip 20 optical black lines, halved by 2x2 binning. */
 const v5_profile v5_modes[V5_READOUT_COUNT] = {
-    [V5_LINEAR] = {"g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
-    [V5_CROP]   = {"g_sns_imx585_crop_obj",  12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20},
-    [V5_BIN]    = {"g_sns_imx585_bin_obj",   12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10},
-    [V5_CROP60] = {"g_sns_imx585_crop60_obj",12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20},
-    [V5_BIN60]  = {"g_sns_imx585_bin60_obj", 12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10},
-    [V5_HDR12]  = {"g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20},
-    [V5_HDR16]  = {"g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0, 3840, 2160, 20},
-    [V5_DOL2]   = {"g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1, 3840, 2160, 20},
+    [V5_LINEAR] = {"g_sns_imx585_obj",       12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20, 0},
+    [V5_CROP]   = {"g_sns_imx585_crop_obj",  12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20, 0},
+    [V5_BIN]    = {"g_sns_imx585_bin_obj",   12, 1188, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10, 1},
+    [V5_CROP60] = {"g_sns_imx585_crop60_obj",12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 20, 0},
+    [V5_BIN60]  = {"g_sns_imx585_bin60_obj", 12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 1920, 1080, 10, 1},
+    [V5_HDR12]  = {"g_sns_imx585_hdr_obj",   12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 0, 3840, 2160, 20, 3},
+    [V5_HDR16]  = {"g_sns_imx585_hdr16_obj", 16, 1782, OT_PIXEL_FORMAT_RGB_BAYER_16BPP, 0, 3840, 2160, 20, 5},
+    [V5_DOL2]   = {"g_sns_imx585_dol2_obj",  12, 1782, OT_PIXEL_FORMAT_RGB_BAYER_12BPP, 1, 3840, 2160, 20, 0},
+    [V5_RAW10]  = {"g_sns_imx585_raw10_obj", 10, 1440, OT_PIXEL_FORMAT_RGB_BAYER_10BPP, 0, 3840, 2160, 20, 4},
 };
 
 static struct {
@@ -117,18 +119,21 @@ static const v5_profile *select_profile(struct IniConfig *ini)
         parse_param_value_n(ini, "mipi", "lane_rate", rate, sizeof(rate)) ||
         parse_param_value_n(ini, "vi_dev", "Mask_0", mask, sizeof(mask)))
         return NULL;
-    int width, height, top;
+    int width, height, top, mode = -1;
+    enum ConfigError err = parse_int(ini, "isp_image", "Isp_SnsMode", 0, 255, &mode);
+    if (err != CONFIG_OK && err != CONFIG_PARAM_NOT_FOUND) return NULL;
     if (parse_int(ini, "vi_dev", "DevRect_w", 1, MAX_WIDTH, &width) ||
         parse_int(ini, "vi_dev", "DevRect_h", 1, MAX_HEIGHT, &height) ||
         parse_int(ini, "vi_chn", "ImgRect_Y", 0, 20, &top)) return NULL;
     for (size_t i = 0; i < V5_READOUT_COUNT; ++i) {
         const v5_profile *p = &v5_modes[i];
+        if (mode >= 0 && (unsigned)mode != p->sns_mode) continue;
         if (width != p->width || height != p->height || top != p->ob_lines) continue;
         char b[16], r[16], m[16];
         snprintf(b, sizeof(b), "%u", p->bits);
         snprintf(r, sizeof(r), "%u", p->rate);
         snprintf(m, sizeof(m), "0x%08X", vi_mask(p));
-        if (!strcmp(name, p->object) && !strcmp(bits, b) &&
+        if ((!strcmp(name, "g_sns_imx585_obj") || !strcmp(name, p->object)) && !strcmp(bits, b) &&
             !strcmp(rate, r) && !strcasecmp(mask, m) &&
             !strcmp(wdr, p->dol2 ? "WDR_MODE_2To1_LINE" : "WDR_MODE_NONE")) return p;
     }
@@ -291,13 +296,14 @@ static int receiver_init(void)
     unsigned int zero = 0;
     lane_divide_mode_t lanes = LANE_DIVIDE_MODE_1;
     const unsigned int bits = state.profile->bits;
-    const unsigned int dt = bits == 16 ? 0x2e : 0x2c;
+    const unsigned int dt = bits == 10 ? 0x2b : bits == 16 ? 0x2e : 0x2c;
     phy_speed_t speed = { .devno = 0, .speed = state.profile->rate > 1500 ?
         PHY_SPEED_GT1500M_BITPERSEC : PHY_SPEED_LE1500M_BITPERSEC };
     combo_dev_attr_t attr = {
         .input_mode = INPUT_MODE_MIPI, .data_rate = MIPI_DATA_RATE_X1,
         .img_rect = {0, state.profile->ob_lines, state.profile->width, state.profile->height},
-        .mipi_attr = { .input_data_type = bits == 16 ? DATA_TYPE_RAW_16BIT : DATA_TYPE_RAW_12BIT,
+        .mipi_attr = { .input_data_type = bits == 10 ? DATA_TYPE_RAW_10BIT :
+                         bits == 16 ? DATA_TYPE_RAW_16BIT : DATA_TYPE_RAW_12BIT,
             .wdr_mode = state.profile->dol2 ? OT_MIPI_WDR_MODE_VC : OT_MIPI_WDR_MODE_NONE,
             .lane_id = {0, 1, 2, 3, -1, -1, -1, -1} }
     };
@@ -440,6 +446,7 @@ static int isp_init(const struct AppConfig *cfg)
         .wnd_rect = {0, 0, state.profile->width, state.profile->height}, .sns_size = {state.profile->width, state.profile->height},
         .frame_rate = state.input_fps, .bayer_format = OT_ISP_BAYER_RGGB,
         .wdr_mode = state.profile->dol2 ? OT_WDR_MODE_2To1_LINE : OT_WDR_MODE_NONE,
+        .sns_mode = state.profile->sns_mode,
         .mipi_crop_attr = { .mipi_crop_offset = {0, 0, state.profile->width, state.profile->height + state.profile->ob_lines} }
     };
     ot_isp_sns_commbus bus = { .i2c_dev = 3 };
@@ -735,10 +742,10 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         failure = "object";
         HAL_ERROR("v5", "Cannot load IMX585: %s\n", dlerror());
     }
-    state.sns = dlsym(state.lib, state.profile->object);
+    state.sns = dlsym(state.lib, "g_sns_imx585_obj");
     if (!state.sns) {
         failure = "object";
-        HAL_DANGER("v5", "Missing sensor object %s\n", state.profile->object);
+        HAL_DANGER("v5", "Missing sensor object g_sns_imx585_obj\n");
     }
     state.deliver = deliver;
     if (!state.sns || !state.sns->pfn_set_bus_info || !state.sns->pfn_register_callback ||
@@ -775,11 +782,11 @@ int v5_start(const struct AppConfig *cfg, int (*deliver)(char, hal_vidstream *))
         state.hls = true;
     }
     strcpy(sensor, "imx585");
-    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB %ux%u@%u %s %s %u kbps GOP %u sensor=%s lane=%u\n",
+    HAL_INFO("v5", "IMX585 I2C3 RAW%u RGGB %ux%u@%u %s %s %u kbps GOP %u sensor=g_sns_imx585_obj mode=%u lane=%u\n",
         state.profile->bits, cfg->mp4_width, cfg->mp4_height, cfg->mp4_fps,
         cfg->mp4_codecH265 ? "H265" : "H264",
         v5_rate_name[cfg->mp4_mode], cfg->mp4_bitrate, cfg->mp4_gop,
-        state.profile->object, state.profile->rate);
+        state.profile->sns_mode, state.profile->rate);
     pthread_mutex_lock(&encoder_lock);
     v5_controls_init(v5_mode_index(state.profile), state.input_fps);
     state.ready = true;

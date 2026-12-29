@@ -116,7 +116,7 @@ int v5_raw_save(int dir, const v5_profile *profile, unsigned width, unsigned hei
 int v5_raw_bundle(int dir, const v5_profile *profile, unsigned width, unsigned height,
                   struct v5_companions *extra)
 {
-    if (!width || !height || (profile->bits != 12 && profile->bits != 16) ||
+    if (!width || !height || (profile->bits != 10 && profile->bits != 12 && profile->bits != 16) ||
         width > UINT32_MAX / 16 || (width * profile->bits) % 8) return -1;
     const unsigned row = width * profile->bits / 8;
     if (row > UINT32_MAX / height) return -1;
@@ -152,7 +152,8 @@ int v5_raw_bundle(int dir, const v5_profile *profile, unsigned width, unsigned h
         "{\"sensor\":\"%s\",%s,\"bayer\":\"RGGB\",\"bits\":%u,"
         "\"packing\":\"%s\",\"width\":%u,\"height\":%u,\"stride\":%u,"
         "\"source_stride\":%u,\"pts\":%" PRIu64 ",\"time_ref\":%u,\"bytes\":%u%s}\n",
-        profile->object, pipes, profile->bits, profile->bits == 16 ? "u16le" : "packed12le",
+        profile->object, pipes, profile->bits, profile->bits == 16 ? "u16le" :
+        profile->bits == 10 ? "packed10le" : "packed12le",
         width, height, row, f->stride[0], (uint64_t)f->pts, f->time_ref, bytes,
         extra ? extra->metadata : "");
     unsigned written = 0;
